@@ -1,3 +1,4 @@
+import { DemoCampaignSchema, DemoCampaignService } from './demo-campaign';
 import { forwardRef, Module } from '@nestjs/common';
 import { MemberResolver } from './member.resolver';
 import { MemberService } from './member.service';
@@ -12,6 +13,7 @@ import { NotificationModule } from '../notification/notification.module';
 
 @Module({
 	imports: [
+		MongooseModule.forFeature([{ name: 'DemoCampaign', schema: DemoCampaignSchema }]),
 		MongooseModule.forFeature([{ name: 'Member', schema: MemberSchema }]),
 		MongooseModule.forFeature([
 			{
@@ -24,7 +26,7 @@ import { NotificationModule } from '../notification/notification.module';
 		LikeModule,
 		NotificationModule,
 	],
-	providers: [MemberResolver, MemberService],
+	providers: [MemberResolver, MemberService, DemoCampaignService],
 	exports: [MemberService],
 })
 export class MemberModule {}
