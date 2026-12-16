@@ -1,3 +1,4 @@
+import { publicSignupRole, withoutSelfRoleChange } from './member-role-policy';
 import { MemberStatus, MemberType } from './../../libs/enums/member.enum';
 import { AuthService } from './../auth/auth.service';
 import { BadRequestException, Injectable, InternalServerErrorException } from '@nestjs/common';
@@ -29,9 +30,10 @@ export class MemberService {
 
 	// signup
 	public async signup(input: MemberInput): Promise<Member> {
-		input.memberPassword = await this.authService.hashPassword(input.memberPassword);
+		const memberType = publicSignupRole(input.memberType);
+		const memberPassword = await this.authService.hashPassword(input.memberPassword);
 		try {
-			const result = await this.memberModel.create(input);
+			const result = await this.memberModel.create({ ...input, memberType, memberPassword });
 			result.accessToken = await this.authService.createToken(result);
 			return result;
 		} catch (err) {
@@ -70,7 +72,7 @@ export class MemberService {
 	// updateMember
 	public async updateMember(memberId: ObjectId, input: MemberUpdate): Promise<Member> {
 		const result: Member | null = await this.memberModel
-			.findOneAndUpdate({ _id: memberId, memberStatus: MemberStatus.ACTIVE }, input, { new: true })
+			.findOneAndUpdate({ _id: memberId, memberStatus: MemberStatus.ACTIVE }, withoutSelfRoleChange(input), { new: true })
 			.exec();
 		if (!result) throw new InternalServerErrorException(Message.UPDATE_FAILED);
 		result.accessToken = await this.authService.createToken(result);
