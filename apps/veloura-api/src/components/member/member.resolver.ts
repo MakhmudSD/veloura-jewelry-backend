@@ -1,4 +1,6 @@
-import { Mutation, Resolver, Query, Args } from '@nestjs/graphql';
+import { DemoCampaign, DemoCampaignService } from './demo-campaign';
+import type { Request } from 'express';
+import { Mutation, Resolver, Query, Args, Context } from '@nestjs/graphql';
 import { MemberService } from './member.service';
 import { BadRequestException, UseGuards } from '@nestjs/common';
 import { StoreInquiry, LoginInput, MemberInput, MembersInquiry } from '../../libs/dto/member/member.input';
@@ -18,18 +20,22 @@ import { Member, Members } from '../../libs/dto/member/member';
 
 @Resolver()
 export class MemberResolver {
-	constructor(private readonly memberService: MemberService) {}
+	constructor(private readonly memberService: MemberService, private readonly demoCampaigns: DemoCampaignService) {}
 
 	@Mutation(() => Member)
-	public async signup(@Args('input') input: MemberInput): Promise<Member> {
+	public async signup(@Args('input') input: MemberInput, @Context('req') request?: Request): Promise<Member> {
 		console.log('Mutation: signup');
-		return await this.memberService.signup(input);
+		const result = await this.memberService.signup(input);
+		void this.demoCampaigns.record(request?.headers['x-demo-campaign'], 'signins');
+		return result;
 	}
 
 	@Mutation(() => Member)
-	public async login(@Args('input') input: LoginInput): Promise<Member> {
+	public async login(@Args('input') input: LoginInput, @Context('req') request?: Request): Promise<Member> {
 		console.log('Mutation: login');
-		return await this.memberService.login(input);
+		const result = await this.memberService.login(input);
+		void this.demoCampaigns.record(request?.headers['x-demo-campaign'], 'signins');
+		return result;
 	}
 
 	@UseGuards(AuthGuard)
@@ -85,6 +91,23 @@ export class MemberResolver {
 		const likeRefId = shapeIntoMongoObjectId(input);
 		return await this.memberService.likeTargetMember(memberId, likeRefId);
 	}
+	@Mutation(() => Boolean)
+	public openDemoCampaign(@Args('code') code: string): Promise<boolean> {
+		return this.demoCampaigns.record(code, 'opens');
+	}
+
+	@Roles(MemberType.ADMIN)
+	@UseGuards(RolesGuard)
+	@Query(() => [DemoCampaign])
+	public listDemoCampaigns(): Promise<DemoCampaign[]> { return this.demoCampaigns.list(); }
+
+	@Roles(MemberType.ADMIN)
+	@UseGuards(RolesGuard)
+	@Mutation(() => DemoCampaign)
+	public createDemoCampaign(@Args('label') label: string): Promise<DemoCampaign> {
+		return this.demoCampaigns.create(label);
+	}
+
 	/** ADMIN **/
 
 	// Authorization: ADMIN
