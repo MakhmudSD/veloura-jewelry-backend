@@ -202,6 +202,11 @@ describe('Veloura GraphQL and WebSocket authorization boundaries (synthetic, no 
     const detail='{ getOrderByAdmin(orderId:"'+ids.note+'") { _id } }';
     expect((await gql(detail,tokens.a)).errors[0].extensions.code).toBe('FORBIDDEN');
     expect((await gql(detail,tokens.admin)).data.getOrderByAdmin._id).toBe(ids.note);
+    orderService.getOrderByAdmin.mockResolvedValue({_id:ids.note,inventoryState:'RESERVED'});
+    expect((await gql('{ getOrderByAdmin(orderId:"'+ids.note+'") { inventoryState } }',tokens.admin)).data.getOrderByAdmin.inventoryState).toBe('RESERVED');
+    const forged='mutation { updateOrder(input:{orderId:"'+ids.note+'",orderStatus:CANCEL,inventoryState:RESERVED}) { _id } }';
+    await request(app.getHttpServer()).post('/graphql').set('Authorization','Bearer '+tokens.a).send({query:forged}).expect(400);
+    expect(orderService.updateOrder).not.toHaveBeenCalled();
   });
 
   it('rejects arbitrary direct notification creation for members while retaining admin notices', async () => {

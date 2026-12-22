@@ -148,7 +148,7 @@ export class OrderService {
       ]}}},
       {$group:{
         _id:'$_id', orderTotal:{$first:'$orderTotal'}, orderDelivery:{$first:'$orderDelivery'},
-        orderStatus:{$first:'$orderStatus'}, memberId:{$first:'$memberId'}, createdAt:{$first:'$createdAt'},
+        orderStatus:{$first:'$orderStatus'}, inventoryState:{$first:'$inventoryState'}, memberId:{$first:'$memberId'}, createdAt:{$first:'$createdAt'},
         updatedAt:{$first:'$updatedAt'}, orderItems:{$push:'$orderItems'},
       }},
       {$sort:{updatedAt:-1}},
