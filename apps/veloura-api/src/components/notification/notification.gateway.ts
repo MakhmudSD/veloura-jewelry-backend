@@ -1,6 +1,7 @@
 import { WebSocketGateway, OnGatewayConnection, OnGatewayDisconnect } from '@nestjs/websockets';
 import { WebSocket, RawData } from 'ws';
 import { AuthService } from '../auth/auth.service';
+import { verifyWebSocketOrigin } from '../../libs/api-origin-policy';
 
 const AUTH_TIMEOUT_MS = 5000;
 const MAX_PAYLOAD_BYTES = 16 * 1024;
@@ -15,7 +16,7 @@ type Session = {
 
 // The browser cannot supply an Authorization header to WebSocket. Authenticate
 // the first message instead; URL query tokens and arbitrary userId claims are never used.
-@WebSocketGateway({ path: '/ws', maxPayload: MAX_PAYLOAD_BYTES })
+@WebSocketGateway({ path: '/ws', maxPayload: MAX_PAYLOAD_BYTES, verifyClient: verifyWebSocketOrigin })
 export class NotificationGateway implements OnGatewayConnection, OnGatewayDisconnect {
   private readonly sessions = new Map<WebSocket, Session>();
   private readonly clients = new Map<string, Set<WebSocket>>();

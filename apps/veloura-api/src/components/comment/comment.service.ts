@@ -1,3 +1,4 @@
+import { assertCatalogPagination } from '../product/catalog-search-policy';
 import { BadRequestException, Injectable, InternalServerErrorException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, ObjectId, Types } from 'mongoose';
@@ -127,6 +128,7 @@ export class CommentService {
 
 	// getComments
 	public async getComments(memberId: ObjectId, input: CommentsInquiry): Promise<Comments> {
+    assertCatalogPagination(input);
 		const { commentRefId } = input.search;
 		const match: T = { commentRefId: commentRefId, commentStatus: CommentStatus.ACTIVE };
 		const sort: T = { [input?.sort ?? 'createdAt']: toMongoDir(input?.direction) };

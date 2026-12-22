@@ -1,3 +1,4 @@
+import { assertCatalogPagination, catalogSearchLiteral } from '../product/catalog-search-policy';
 import { Injectable, InternalServerErrorException, NotFoundException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
@@ -21,6 +22,7 @@ export class NoticeService {
 
   // getNotices
   public async getNotices(input: NoticeInquiry): Promise<Notices> {
+    assertCatalogPagination(input);
 	const {  text, memberId, noticeStatus } = input.search;
 	const match: Record<string, any> = {};
   
@@ -31,8 +33,8 @@ export class NoticeService {
   
 	if (text) {
 	  match.$or = [
-		{ noticeTitle: { $regex: new RegExp(text, 'i') } },
-		{ noticeContent: { $regex: new RegExp(text, 'i') } },
+		{ noticeTitle: { $regex: new RegExp(catalogSearchLiteral(text), 'i') } },
+		{ noticeContent: { $regex: new RegExp(catalogSearchLiteral(text), 'i') } },
 	  ];
 	}
   

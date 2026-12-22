@@ -3,7 +3,7 @@ import { BadRequestException } from '@nestjs/common';
 export function assertCatalogPagination(input: { page: number; limit: number }) {
   if (!Number.isInteger(input.page) || input.page < 1 || input.page > 10000
       || !Number.isInteger(input.limit) || input.limit < 1 || input.limit > 100) {
-    throw new BadRequestException('Invalid catalog pagination');
+    throw new BadRequestException('Invalid pagination');
   }
 }
 
