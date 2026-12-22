@@ -23,6 +23,7 @@ import { NotificationResolver } from '../notification/notification.resolver';
 import { NotificationService } from '../notification/notification.service';
 import { NotificationGateway } from '../notification/notification.gateway';
 import { formatGraphqlError } from '../../libs/format-graphql-error';
+import { GRAPHQL_BUDGET, graphqlRequestBudget } from '../../libs/graphql-request-budget';
 import { SocketGateway } from '../../socket/socket.gateway';
 
 const ids = {
@@ -84,7 +85,7 @@ describe('Veloura GraphQL and WebSocket authorization boundaries (synthetic, no 
       expired: await jwt.signAsync({ _id: ids.a }, { expiresIn: -1 }),
     };
     const module = await Test.createTestingModule({
-      imports: [GraphQLModule.forRoot({ driver: ApolloDriver, autoSchemaFile: true, formatError: formatGraphqlError })],
+      imports: [GraphQLModule.forRoot({ driver: ApolloDriver, autoSchemaFile: true, formatError: formatGraphqlError, allowBatchedHttpRequests:false, parseOptions:{maxTokens:GRAPHQL_BUDGET.parsedTokens}, validationRules:[graphqlRequestBudget] })],
       providers: [
         AuthService, ContactResolver, NotificationResolver, NotificationService, NotificationGateway,
         SocketGateway, MemberPrivacyResolver, SyntheticPublicResolver,
@@ -134,6 +135,13 @@ describe('Veloura GraphQL and WebSocket authorization boundaries (synthetic, no 
     expect(findOne).not.toHaveBeenCalled();
   });
 
+  it('rejects excessive GraphQL root aliases before resolving protected fields', async () => {
+    const query = '{ '+Array.from({length:11},(_,i)=>'a'+i+':findAllContacts { _id }').join(' ')+' }';
+    const response = await request(app.getHttpServer()).post('/graphql').set('Authorization','Bearer '+tokens.admin).send({query}).expect(400);
+    expect(response.body.errors[0].extensions.code).toBe('GRAPHQL_VALIDATION_FAILED');
+    expect(contacts.findAll).not.toHaveBeenCalled();
+    expect(findOne).not.toHaveBeenCalled();
+  });
   it('checks current account roles and blocks stale or revoked admin access', async () => {
     expect((await gql('{ findAllContacts { _id } }', tokens.a)).errors[0].extensions.code).toBe('FORBIDDEN');
     expect(contacts.findAll).not.toHaveBeenCalled();
@@ -204,8 +212,8 @@ describe('Veloura GraphQL and WebSocket authorization boundaries (synthetic, no 
     expect((await gql(query, tokens.expired)).data.syntheticShopper.memberPhone).toBe('');
   });
 
-  async function open(path: string) {
-    const socket = new WebSocket(base + path);
+  async function open(path: string, origin?: string) {
+    const socket = new WebSocket(base + path, origin ? { origin } : undefined);
     sockets.push(socket);
     await new Promise<void>((resolve, reject) => { socket.once('open', resolve); socket.once('error', reject); });
     return socket;
@@ -219,7 +227,7 @@ describe('Veloura GraphQL and WebSocket authorization boundaries (synthetic, no 
 
   it('requires first-message JWT, ignores URL identity, isolates recipients and rechecks account status on delivery', async () => {
     const gateway = app.get(NotificationGateway);
-    const a = await open('/ws?userId=' + ids.b);
+    const a = await open('/ws?userId=' + ids.b, 'http://localhost:3000');
     const ack = nextMessage(a);
     a.send(JSON.stringify({ kind: 'authenticate', token: tokens.a, userId: ids.b }));
     expect(await ack).toEqual({ kind: 'authenticated' });
@@ -237,6 +245,13 @@ describe('Veloura GraphQL and WebSocket authorization boundaries (synthetic, no 
     const closed = nextClose(a);
     await gateway.sendNotification(ids.a, { kind: 'notification:new' });
     expect(await closed).toBe(1008);
+  });
+
+  it('denies an untrusted browser Origin before opening a notification socket', async () => {
+    const socket = new WebSocket(base + '/ws', { origin: 'https://untrusted.example' });
+    sockets.push(socket);
+    const error = await new Promise<Error>(resolve => socket.once('error', resolve));
+    expect(error.message).toContain('403');
   });
 
   it('fails closed for URL-only authentication and invalid JWTs', async () => {

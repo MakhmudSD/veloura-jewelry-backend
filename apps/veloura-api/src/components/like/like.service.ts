@@ -1,3 +1,4 @@
+import { assertCatalogPagination } from '../product/catalog-search-policy';
 import { Comment } from './../../libs/dto/comment/comment';
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
@@ -150,6 +151,7 @@ export class LikeService {
 
 	// getFavoriteProducts
 	public async getFavoriteProducts(memberId: ObjectId, input: OrdinaryInquiry): Promise<Products> {
+    assertCatalogPagination(input);
 		const { page, limit } = input;
 		const match: T = { likeGroup: LikeGroup.PRODUCT, memberId: memberId };
 

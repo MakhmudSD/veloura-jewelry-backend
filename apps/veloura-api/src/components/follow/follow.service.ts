@@ -1,3 +1,4 @@
+import { assertCatalogPagination } from '../product/catalog-search-policy';
 import { BadRequestException, Injectable, InternalServerErrorException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, ObjectId, Schema, Types } from 'mongoose';
@@ -100,6 +101,7 @@ export class FollowService {
 	}
 
 	public async getMemberFollowings(memberId: ObjectId, input: FollowInquiry): Promise<Followings> {
+    assertCatalogPagination(input);
 		const { page, limit, search } = input;
 		if (!search?.followerId) throw new BadRequestException(Message.BAD_REQUEST);
 		const match: T = { followerId: search.followerId };
@@ -131,6 +133,7 @@ export class FollowService {
 	}
 
 	public async getMemberFollowers(memberId: ObjectId, input: FollowInquiry): Promise<Followings> {
+    assertCatalogPagination(input);
 		const { page, limit, search } = input;
 		if (!search?.followingId) throw new BadRequestException(Message.BAD_REQUEST);
 		const match: T = { followingId: search.followingId };

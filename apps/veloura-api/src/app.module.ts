@@ -9,6 +9,7 @@ import { ComponentsModule } from './components/components.module';
 import { DatabaseModule } from './database/database.module';
 import { formatGraphqlError } from './libs/format-graphql-error';
 import { SocketModule } from './socket/socket.module';
+import { GRAPHQL_BUDGET, graphqlRequestBudget } from './libs/graphql-request-budget';
 
 @Module({
 	imports: [
@@ -19,7 +20,12 @@ import { SocketModule } from './socket/socket.module';
 			introspection: process.env.NODE_ENV !== 'production',
 			uploads: false,
 			autoSchemaFile: true,
-			csrfPrevention: false,
+			// Browser-origin gate protects legacy multipart clients; enable Apollo's
+			// preflight rule after the companion frontend sends its required header.
+			csrfPrevention: process.env.GRAPHQL_CSRF_PREFLIGHT === 'true',
+			allowBatchedHttpRequests: false,
+			parseOptions: { maxTokens: GRAPHQL_BUDGET.parsedTokens },
+			validationRules: [graphqlRequestBudget],
 			formatError: formatGraphqlError,
 		}),
 		ComponentsModule,

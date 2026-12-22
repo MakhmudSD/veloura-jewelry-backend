@@ -1,3 +1,4 @@
+import { assertCatalogPagination, catalogSearchLiteral } from '../product/catalog-search-policy';
 import { MemberService } from './../member/member.service';
 import { BadRequestException, Injectable, InternalServerErrorException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
@@ -133,6 +134,7 @@ export class BoardArticleService {
 
 	// getBoardArticles
 	public async getBoardArticles(memberId: ObjectId, input: BoardArticlesInquiry): Promise<BoardArticles> {
+    assertCatalogPagination(input);
 		const { articleCategory, text } = input.search;
 
 		const match: T = { articleStatus: BoardArticleStatus.ACTIVE };
@@ -140,7 +142,7 @@ export class BoardArticleService {
 
 		if (articleCategory) match.articleCategory = articleCategory;
 
-		if (text) match.articleCategory = { $regex: new RegExp(text, 'i') };
+		if (text) match.articleCategory = { $regex: new RegExp(catalogSearchLiteral(text), 'i') };
 		if (input.search?.memberId) {
 			match.memberId = shapeIntoMongoObjectId(input.search.memberId);
 		}
@@ -170,6 +172,7 @@ export class BoardArticleService {
 
 	// getAllBoardArticlesByAdmin
 	public async getAllBoardArticlesByAdmin(memberId: ObjectId, input: AllBoardArticlesInquiry): Promise<BoardArticles> {
+    assertCatalogPagination(input);
 		const { articleStatus, articleCategory } = input.search;
 		const match: T = {};
 		const sort: T = { [input?.sort ?? 'createdAt']: toMongoDir(input?.direction) };

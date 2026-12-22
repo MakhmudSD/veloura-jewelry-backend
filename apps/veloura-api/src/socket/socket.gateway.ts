@@ -2,9 +2,10 @@ import {
 	WebSocketGateway, OnGatewayConnection, OnGatewayDisconnect, SubscribeMessage, MessageBody, ConnectedSocket,
   } from '@nestjs/websockets';
   import { WebSocket } from 'ws';
+  import { verifyWebSocketOrigin } from '../libs/api-origin-policy';
   
   @WebSocketGateway({
-	cors: { origin: '*'},
+	verifyClient: verifyWebSocketOrigin,
     maxPayload: 16 * 1024,
   })
   export class SocketGateway implements OnGatewayConnection, OnGatewayDisconnect {
