@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, ObjectId, Types, isValidObjectId } from 'mongoose';
 
@@ -92,7 +92,7 @@ export class NotificationService {
 
 		for (const c of created) {
 			try {
-				this.gateway.sendNotification(String((c as any).receiverId), {
+				await this.gateway.sendNotification(String((c as any).receiverId), {
 					kind: 'notification:new',
 					_id: String((c as any)._id),
 					title: c.notificationTitle,
@@ -108,6 +108,9 @@ export class NotificationService {
 	}
 
 	public async createNotification(input: CreateNotificationInput): Promise<Notification> {
+		if (!input.notificationTitle?.trim() || input.notificationTitle.length > 200 || (input.notificationDesc?.length ?? 0) > 5000) {
+			throw new BadRequestException('Invalid notification content');
+		}
 		if (!input.receiverId) throw new BadRequestException('receiverId is required');
 		if (!input.authorId) throw new BadRequestException('authorId is required');
 
@@ -152,7 +155,7 @@ export class NotificationService {
 		});
 
 		try {
-			this.gateway.sendNotification(receiverId, {
+			await this.gateway.sendNotification(receiverId, {
 				kind: 'notification:new',
 				_id: String((result as any)._id),
 				title: result.notificationTitle,
@@ -170,36 +173,37 @@ export class NotificationService {
 
 	public async getNotifications(memberId: ObjectId, input: NotificationsInquiry): Promise<Notifications> {
 		const { page, limit, search } = input;
-
+		if (!Number.isInteger(page) || page < 1 || page > 10000 || !Number.isInteger(limit) || limit < 1 || limit > 100) {
+			throw new BadRequestException('Invalid notification pagination');
+		}
 		const match: any = { receiverId: new Types.ObjectId(memberId as any) };
 
 		if (search?.notificationType) {
 			match.notificationType = search.notificationType;
 		}
-		if (search?.ownerId && isValidObjectId(search.ownerId)) {
-			match.receiverId = new Types.ObjectId(search.ownerId);
+		if (search?.ownerId != null && String(search.ownerId).toLowerCase() !== String(memberId).toLowerCase()) {
+			throw new ForbiddenException('Notifications are private to their recipient');
 		}
 
 		const [agg] = await this.notificationModel
 			.aggregate([
 				{ $match: match },
 				{ $sort: { createdAt: -1 } },
-				{
-					$lookup: {
-						from: 'members',
-						localField: 'authorId',
-						foreignField: '_id',
-						as: 'memberData',
-						pipeline: [{ $project: { _id: 1, memberNick: 1, memberImage: 1 } }],
-					},
-				},
-				{ $unwind: { path: '$memberData', preserveNullAndEmptyArrays: true } },
-				{
-					$facet: {
-						list: [{ $skip: (page - 1) * limit }, { $limit: limit }],
-						metaCounter: [{ $count: 'total' }],
-					},
-				},
+        {
+          $facet: {
+            list: [
+              { $skip: (page - 1) * limit }, { $limit: limit },
+              {
+                $lookup: {
+                  from: 'members', localField: 'authorId', foreignField: '_id', as: 'memberData',
+                  pipeline: [{ $project: { _id: 1, memberNick: 1, memberImage: 1 } }],
+                },
+              },
+              { $unwind: { path: '$memberData', preserveNullAndEmptyArrays: true } },
+            ],
+            metaCounter: [{ $count: 'total' }],
+          },
+        },
 			])
 			.exec();
 
@@ -209,16 +213,16 @@ export class NotificationService {
 		return { list, total } as any;
 	}
 
-	public async markNotificationRead(notificationId: string): Promise<Notification> {
+	public async markNotificationRead(memberId: ObjectId, notificationId: string): Promise<Notification> {
 		if (!isValidObjectId(notificationId)) {
 			throw new BadRequestException('Invalid notification id');
 		}
-		const result = await this.notificationModel.findByIdAndUpdate(
-			notificationId,
+		const result = await this.notificationModel.findOneAndUpdate(
+			{ _id: notificationId, receiverId: memberId },
 			{ notificationStatus: NotificationStatus.READ },
 			{ new: true },
 		);
-		if (!result) throw new NotFoundException(`Notification with id ${notificationId} not found`);
+		if (!result) throw new NotFoundException('Notification not found');
 		return result;
 	}
 
@@ -232,12 +236,12 @@ export class NotificationService {
 		);
 	}
 
-	public async deleteNotificationById(input: { id: string }): Promise<DeleteNotificationResult> {
+	public async deleteNotificationById(memberId: ObjectId, input: { id: string }): Promise<DeleteNotificationResult> {
 		if (!isValidObjectId(input.id)) {
 			return { success: false, message: 'Invalid notification id' };
 		}
 
-		const deleted = await this.notificationModel.findByIdAndDelete(input.id);
+		const deleted = await this.notificationModel.findOneAndDelete({ _id: input.id, receiverId: memberId });
 		if (!deleted) {
 			return { success: false, message: 'Notification not found' };
 		}

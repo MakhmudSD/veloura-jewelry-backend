@@ -70,7 +70,7 @@ export class FollowService {
 			});
 		} catch (err: any) {
 			if (err?.code === 11000) return (await this.followModel.findOne({ followerId, followingId })) as any;
-			console.log('Error, Service.model:', err.message);
+			console.log('Error, Service.model:');
 			throw new BadRequestException(Message.CREATE_FAILED);
 		}
 	}

@@ -7,6 +7,7 @@ import { ProductStatus } from '../../libs/dto/product/product';
 import { Direction, Message } from '../../libs/enums/common.enum';
 import { Products, Product } from '../../libs/dto/product/product';
 import { Model, ObjectId } from 'mongoose';
+import { assertCatalogPagination, catalogSearchLiteral } from './catalog-search-policy';
 import { StatisticModifier, T } from '../../libs/types/common';
 import { ProductUpdate } from '../../libs/dto/product/product.update';
 import * as moment from 'moment';
@@ -42,7 +43,7 @@ export class ProductService {
 			await this.memberService.memberStatsEditor({ _id: result.memberId, targetKey: 'memberProducts', modifier: 1 });
 			return result;
 		} catch (err) {
-			console.log('ERROR on service Model of createProduct', err.message);
+			console.log('ERROR on service Model of createProduct');
 			throw new BadRequestException(Message.CREATE_FAILED);
 		}
 	}
@@ -125,18 +126,19 @@ export class ProductService {
 
 	// getProducts
 	public async getProducts(memberId: ObjectId, input: ProductsInquiry): Promise<Products> {
+		assertCatalogPagination(input);
 		const match: T = { productStatus: ProductStatus.AVAILABLE };
 		if (input.search.brand) {
+			const brand = catalogSearchLiteral(input.search.brand);
 			match.$or = [
-				{ productTitle: { $regex: input.search.brand, $options: 'i' } },
-				{ productBrand: { $regex: input.search.brand, $options: 'i' } },
+				{ productTitle: { $regex: brand, $options: 'i' } },
+				{ productBrand: { $regex: brand, $options: 'i' } },
 			];
 		}
 
 		const sort: T = { [input?.sort ?? 'createdAt']: toMongoDir(input?.direction) };
 
 		this.shapeMatchQuery(match, input);
-		console.log('match:', match);
 
 		const result = await this.productModel
 			.aggregate([
@@ -164,16 +166,19 @@ export class ProductService {
 
 	// getFavorites
 	public async getFavorites(memberId: ObjectId, input: OrdinaryInquiry): Promise<Products> {
+		assertCatalogPagination(input);
 		return await this.likeService.getFavoriteProducts(memberId, input);
 	}
 
 	// getVisited
 	public async getVisited(memberId: ObjectId, input: OrdinaryInquiry): Promise<Products> {
+		assertCatalogPagination(input);
 		return (await this, this.viewService.getVisitedProducts(memberId, input));
 	}
 
 	// getStoreProducts
 	public async getStoreProducts(memberId: ObjectId, input: StoreProductsInquiry): Promise<Products> {
+		assertCatalogPagination(input);
 		const { productStatus } = input.search;
 		if (productStatus === ProductStatus.DELETE) throw new InternalServerErrorException(Message.NOT_ALLOWED_REQUEST);
 
@@ -207,6 +212,7 @@ export class ProductService {
 	/** ADMIN **/
 
 	public async getAllProductsByAdmin(memberId: ObjectId, input: AllProductsInquiry): Promise<Products> {
+		assertCatalogPagination(input);
 		const { productStatus, productLocation } = input.search;
 		const match: T = {};
 		const sort: T = { [input?.sort ?? 'createdAt']: toMongoDir(input?.direction) };
@@ -321,11 +327,11 @@ export class ProductService {
 		}
 
 		if (colorList && colorList.length) {
-			match.productColor = { $in: colorList };
+			match.productColor = colorList;
 		}
 
 		if (originList && originList.length) {
-			match.productOrigin = { $in: originList };
+			match.productOrigin = originList;
 		}
 
 		if (pricesRange) {
@@ -344,12 +350,17 @@ export class ProductService {
 
 		if (text) {
 			match.productTitle = {
-				$regex: new RegExp(text, 'i'),
+				$regex: new RegExp(catalogSearchLiteral(text), 'i'),
 			};
 		}
 		const ors = options?.map((key) => ({ [key]: true })) || [];
 		if (ors.length > 0) {
-			match['$or'] = ors;
+			if (match.$or) {
+				match.$and = [{ $or: match.$or }, { $or: ors }];
+				delete match.$or;
+			} else {
+				match.$or = ors;
+			}
 		}
 	}
 

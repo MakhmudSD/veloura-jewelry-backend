@@ -1,31 +1,13 @@
-import { BadRequestException, CanActivate, ExecutionContext, Injectable, UnauthorizedException } from '@nestjs/common';
+import { CanActivate, ExecutionContext, Injectable } from '@nestjs/common';
 import { AuthService } from '../auth.service';
-import { Message } from 'apps/veloura-api/src/libs/enums/common.enum';
+import { authenticateRequest } from './request-auth';
 
 @Injectable()
 export class AuthGuard implements CanActivate {
-	constructor(private authService: AuthService) {}
+  constructor(private authService: AuthService) {}
 
-	async canActivate(context: ExecutionContext | any): Promise<boolean> {
-		console.info('--- @guard() Authentication [AuthGuard] ---');
-
-		if (context.contextType === 'graphql') {
-			const request = context.getArgByIndex(2).req;
-
-			const bearerToken = request.headers.authorization;
-			if (!bearerToken) throw new BadRequestException(Message.TOKEN_NOT_EXIST);
-
-			console.log('bearerToken:', bearerToken);
-			const token = bearerToken.split(' ')[1],
-				authMember = await this.authService.verifyToken(token);
-			if (!authMember) throw new UnauthorizedException(Message.NOT_AUTHENTICATED);
-
-			console.log('memberNick[auth] =>', authMember.memberNick);
-			request.user = authMember;
-			request.body.authMember = authMember;
-
-			return true;
-		}
-		return true;
-	}
+  async canActivate(context: ExecutionContext): Promise<boolean> {
+    await authenticateRequest(context, this.authService);
+    return true;
+  }
 }

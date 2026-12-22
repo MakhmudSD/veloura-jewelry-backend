@@ -90,6 +90,10 @@
 		"testEnvironment": "node",
 		"roots": [
 			"<rootDir>/apps/"
+		],
+		"moduleDirectories": [
+			"node_modules",
+			"<rootDir>"
 		]
 	}
 }

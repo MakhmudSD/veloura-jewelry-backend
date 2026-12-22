@@ -46,7 +46,7 @@ export class BoardArticleService {
 			await this.memberService.memberStatsEditor({ _id: result.memberId, targetKey: 'memberArticles', modifier: 1 });
 			return result;
 		} catch (err) {
-			console.log('ERROR on service Model of createBoardArticle', err.message);
+			console.log('ERROR on service Model of createBoardArticle');
 			throw new BadRequestException(Message.CREATE_FAILED);
 		}
 	}

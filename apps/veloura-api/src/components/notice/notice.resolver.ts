@@ -27,7 +27,7 @@ export class NoticeResolver {
 
 	@Query(() => Notices)
 	public async getNotices(@Args('input') input: NoticeInquiry): Promise<Notices> {
-		console.log('Query: getNotices', input);
+		console.log('Query: getNotices');
 		return await this.noticeService.getNotices(input);
 	}
 

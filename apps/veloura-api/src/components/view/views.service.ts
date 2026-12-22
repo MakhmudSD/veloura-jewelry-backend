@@ -19,7 +19,7 @@ export class ViewService {
 			memberId: new Types.ObjectId(input.memberId as any),
 			viewRefId: new Types.ObjectId(input.viewRefId as any),
 		};
-	
+
 		const result = await this.viewModel.updateOne(
 			{
 				memberId: newViewData.memberId,
@@ -29,7 +29,7 @@ export class ViewService {
 			{ $setOnInsert: newViewData },
 			{ upsert: true }
 		);
-	
+
 		if (result.upsertedCount > 0) {
 			console.log('- New View Insert -');
 			return await this.viewModel.findOne({
@@ -40,7 +40,6 @@ export class ViewService {
 		}
 		return null;
 	}
-	
 
 	// checkViewExistence
 	public async checkViewExistence(input: ViewInput): Promise<View | null> {
@@ -84,7 +83,6 @@ export class ViewService {
 			])
 			.exec();
 
-		console.log('data:', data);
 		const result: Products = { list: [], metaCounter: data[0].metaCounter };
 		result.list = data[0].list.map((ele) => ele.visitedProduct);
 		return result;

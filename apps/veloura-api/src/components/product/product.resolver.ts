@@ -84,7 +84,7 @@ export class ProductResolver {
 		@Args('input') input: OrdinaryInquiry,
 		@AuthMember('_id') memberId: ObjectId,
 	): Promise<Products> {
-		console.log('Query: getFavorites', input);
+		console.log('Query: getFavorites');
 		return await this.productService.getFavorites(memberId, input);
 	}
 
@@ -94,7 +94,7 @@ export class ProductResolver {
 		@Args('input') input: OrdinaryInquiry,
 		@AuthMember('_id') memberId: ObjectId,
 	): Promise<Products> {
-		console.log('Query: getVisited', input);
+		console.log('Query: getVisited');
 		return await this.productService.getVisited(memberId, input);
 	}
 
@@ -105,7 +105,7 @@ export class ProductResolver {
 		@Args('input') input: StoreProductsInquiry,
 		@AuthMember('_id') memberId: ObjectId,
 	): Promise<Products> {
-		console.log('Query: getStoreProducts', input);
+		console.log('Query: getStoreProducts');
 		return await this.productService.getStoreProducts(memberId, input);
 	}
 
@@ -117,7 +117,7 @@ export class ProductResolver {
 		@Args('input') input: AllProductsInquiry,
 		@AuthMember('_id') memberId: ObjectId,
 	): Promise<Products> {
-		console.log('Query: getAllProductsByAdmin', input);
+		console.log('Query: getAllProductsByAdmin');
 		return await this.productService.getAllProductsByAdmin(memberId, input);
 	}
 
@@ -125,7 +125,7 @@ export class ProductResolver {
 	@UseGuards(RolesGuard)
 	@Mutation((returns) => Product)
 	public async updateProductByAdmin(@Args('input') input: ProductUpdate): Promise<Product> {
-		console.log('Query: updateProductByAdmin', input);
+		console.log('Query: updateProductByAdmin');
 		return await this.productService.updateProductByAdmin(input);
 	}
 
@@ -133,7 +133,7 @@ export class ProductResolver {
 	@UseGuards(RolesGuard)
 	@Mutation((returns) => Product)
 	public async removeProductByAdmin(@Args('productId') input: string): Promise<Product> {
-		console.log('Query: removeProductByAdmin', input);
+		console.log('Query: removeProductByAdmin');
 		const productId = shapeIntoMongoObjectId(input);
 		return await this.productService.removeProductByAdmin(productId);
 	}
