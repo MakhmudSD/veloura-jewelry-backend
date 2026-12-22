@@ -1,12 +1,11 @@
-import { Resolver, Query, Mutation, Args, Context, GqlExecutionContext } from '@nestjs/graphql';
+import { Resolver, Query, Mutation, Args } from '@nestjs/graphql';
 import { OrderService } from './order.service';
 import { UseGuards } from '@nestjs/common';
-import { AuthGuard } from '../auth/guards/auth.guard';
 import { Order } from '../../libs/dto/orders/order';
 import { AuthMember } from '../auth/decorators/authMember.decorator';
 import { ObjectId } from 'mongoose';
 import { OrderUpdateInput } from '../../libs/dto/orders/order.update.';
-import { OrderInquiry, OrderItemInput } from '../../libs/dto/orders/order.input.';
+import { AdminOrderInquiry, OrderInquiry, OrderItemInput } from '../../libs/dto/orders/order.input.';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { MemberType } from '../../libs/enums/member.enum';
 import { Roles } from '../auth/decorators/roles.decorator';
@@ -21,10 +20,9 @@ export class OrderResolver {
 	public async createOrder(
 		@Args('input', { type: () => [OrderItemInput] }) input: OrderItemInput[],
 		@AuthMember('_id') memberId: ObjectId,
+    @Args('requestId', { type: () => String, nullable: true }) requestId?: string,
 	): Promise<Order> {
-		console.log('createOrder here');
-		const result = await this.orderService.createOrder(memberId, input);
-		return result;
+		return this.orderService.createOrder(memberId, input, requestId);
 	}
 
 	@Query(() => [Order])
@@ -34,7 +32,6 @@ export class OrderResolver {
 		@Args('input') input: OrderInquiry,
 		@AuthMember('_id') memberId: ObjectId,
 	): Promise<Order[]> {
-		console.log('memberId passed to service:', memberId);
 		return this.orderService.getMyOrders(memberId, input);
 	}
 
@@ -47,4 +44,41 @@ export class OrderResolver {
 	): Promise<Order> {
 		return this.orderService.updateOrder(memberId, input);
 	}
+
+  // Multi-seller orders are administered centrally; a STORE cannot act on
+  // another seller's items or on the whole cross-seller order.
+  @Query(() => [Order])
+  @Roles(MemberType.ADMIN)
+  @UseGuards(RolesGuard)
+  getOrdersByAdmin(@Args('input') input: AdminOrderInquiry): Promise<Order[]> {
+    return this.orderService.getOrdersByAdmin(input);
+  }
+
+  @Query(() => Order)
+  @Roles(MemberType.ADMIN)
+  @UseGuards(RolesGuard)
+  getOrderByAdmin(@Args('orderId') orderId: string): Promise<Order> {
+    return this.orderService.getOrderByAdmin(orderId);
+  }
+
+  @Mutation(() => Order)
+  @Roles(MemberType.ADMIN)
+  @UseGuards(RolesGuard)
+  processOrderByAdmin(@Args('orderId') orderId: string, @AuthMember('_id') adminId: ObjectId): Promise<Order> {
+    return this.orderService.processOrderByAdmin(adminId, orderId);
+  }
+
+  @Mutation(() => Order)
+  @Roles(MemberType.ADMIN)
+  @UseGuards(RolesGuard)
+  finishOrderByAdmin(@Args('orderId') orderId: string, @AuthMember('_id') adminId: ObjectId): Promise<Order> {
+    return this.orderService.finishOrderByAdmin(adminId, orderId);
+  }
+
+  @Mutation(() => Order)
+  @Roles(MemberType.ADMIN)
+  @UseGuards(RolesGuard)
+  cancelOrderByAdmin(@Args('orderId') orderId: string, @AuthMember('_id') adminId: ObjectId): Promise<Order> {
+    return this.orderService.cancelOrderByAdmin(adminId, orderId);
+  }
 }

@@ -11,4 +11,12 @@ export enum OrderStatus {
 
 registerEnumType(OrderStatus, {
   name: 'OrderStatus',
-}); 
+});
+
+// Internal reservation markers; not registered as GraphQL input fields.
+export enum InventoryState {
+  NONE = 'NONE',
+  RESERVED = 'RESERVED',
+  CONSUMED = 'CONSUMED',
+  RELEASED = 'RELEASED',
+}

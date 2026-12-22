@@ -25,6 +25,8 @@ import { NotificationGateway } from '../notification/notification.gateway';
 import { formatGraphqlError } from '../../libs/format-graphql-error';
 import { GRAPHQL_BUDGET, graphqlRequestBudget } from '../../libs/graphql-request-budget';
 import { SocketGateway } from '../../socket/socket.gateway';
+import { OrderResolver } from '../order/order.resolver';
+import { OrderService } from '../order/order.service';
 
 const ids = {
   a: 'aaaaaaaaaaaaaaaaaaaaaaaa',
@@ -70,6 +72,10 @@ describe('Veloura GraphQL and WebSocket authorization boundaries (synthetic, no 
   let accounts: Record<string, ReturnType<typeof member>>;
   const findOne = jest.fn();
   const contacts = { findAll: jest.fn(), create: jest.fn() };
+  const orderService = {
+    createOrder:jest.fn(),getMyOrders:jest.fn(),updateOrder:jest.fn(),
+    getOrderByAdmin:jest.fn(),getOrdersByAdmin:jest.fn(),processOrderByAdmin:jest.fn(),finishOrderByAdmin:jest.fn(),cancelOrderByAdmin:jest.fn(),
+  };
   const aggregate = jest.fn();
   const update = jest.fn();
   const remove = jest.fn();
@@ -81,6 +87,7 @@ describe('Veloura GraphQL and WebSocket authorization boundaries (synthetic, no 
       a: await jwt.signAsync({ _id: ids.a, memberType: MemberType.ADMIN }), // stale role claim
       b: await jwt.signAsync({ _id: ids.b, memberType: MemberType.USER }),
       admin: await jwt.signAsync({ _id: ids.admin, memberType: MemberType.USER }), // stale lower role
+      store: await jwt.signAsync({ _id:ids.store, memberType:MemberType.STORE }),
       incomplete: await jwt.signAsync({ memberType: MemberType.ADMIN }),
       expired: await jwt.signAsync({ _id: ids.a }, { expiresIn: -1 }),
     };
@@ -88,7 +95,8 @@ describe('Veloura GraphQL and WebSocket authorization boundaries (synthetic, no 
       imports: [GraphQLModule.forRoot({ driver: ApolloDriver, autoSchemaFile: true, formatError: formatGraphqlError, allowBatchedHttpRequests:false, parseOptions:{maxTokens:GRAPHQL_BUDGET.parsedTokens}, validationRules:[graphqlRequestBudget] })],
       providers: [
         AuthService, ContactResolver, NotificationResolver, NotificationService, NotificationGateway,
-        SocketGateway, MemberPrivacyResolver, SyntheticPublicResolver,
+        SocketGateway, MemberPrivacyResolver, SyntheticPublicResolver, OrderResolver,
+        { provide: OrderService,useValue:orderService },
         { provide: JwtService, useValue: jwt },
         { provide: getModelToken('Member'), useValue: { findOne } },
         { provide: getModelToken('Notification'), useValue: { aggregate, findOneAndUpdate: update, findOneAndDelete: remove } },
@@ -103,7 +111,7 @@ describe('Veloura GraphQL and WebSocket authorization boundaries (synthetic, no 
   });
 
   beforeEach(() => {
-    accounts = { [ids.a]: shopper, [ids.b]: member(ids.b, MemberType.USER), [ids.admin]: member(ids.admin, MemberType.ADMIN) };
+    accounts = { [ids.a]: shopper, [ids.b]: member(ids.b, MemberType.USER), [ids.admin]: member(ids.admin, MemberType.ADMIN),[ids.store]:store };
     findOne.mockReset().mockImplementation(({ _id, memberStatus }) => ({
       select: () => ({ lean: () => ({ exec: async () => {
         const found = accounts[String(_id)];
@@ -111,6 +119,8 @@ describe('Veloura GraphQL and WebSocket authorization boundaries (synthetic, no 
       } }) }),
     }));
     contacts.findAll.mockReset().mockResolvedValue([]);
+    for(const mock of Object.values(orderService))mock.mockReset().mockResolvedValue({_id:ids.note});
+    orderService.getOrdersByAdmin.mockResolvedValue([]);
     contacts.create.mockReset().mockResolvedValue({ _id: ids.note, name: 'Synthetic', email: 'fixture@example.test', subject: 'Fixture', message: 'Fixture' });
     aggregate.mockReset().mockReturnValue({ exec: async () => [{ list: [], metaCounter: [{ total: 0 }] }] });
     update.mockReset().mockImplementation(filter => Promise.resolve(String(filter.receiverId) === ids.a ? { _id: ids.note } : null));
@@ -164,6 +174,34 @@ describe('Veloura GraphQL and WebSocket authorization boundaries (synthetic, no 
     const submitted = await gql('mutation { createContact(createContactInput:{ name:"Synthetic", email:"fixture@example.test", subject:"Fixture", message:"Fixture" }) { _id } }');
     expect(submitted.data.createContact._id).toBe(ids.note);
     expect(contacts.create).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps existing createOrder clients and accepts optional requestId only from USER role', async () => {
+    const base='mutation { createOrder(input:[{productId:"'+ids.note+'",itemQuantity:1,itemPrice:1}]';
+    expect((await gql(base+') { _id } }',tokens.a)).data.createOrder._id).toBe(ids.note);
+    expect(orderService.createOrder.mock.calls[0][2]).toBeUndefined();
+    const key='12ab3456-7890-4abc-8def-0123456789ab';
+    expect((await gql(base+',requestId:"'+key+'") { _id } }',tokens.a)).data.createOrder._id).toBe(ids.note);
+    expect(orderService.createOrder.mock.calls[1][2]).toBe(key);
+    expect((await gql(base+') { _id } }',tokens.store)).errors[0].extensions.code).toBe('FORBIDDEN');
+    expect(orderService.createOrder).toHaveBeenCalledTimes(2);
+  });
+
+  it('denies buyer/store access to all admin fulfillment actions before services and passes current admin identity', async () => {
+    for(const name of ['processOrderByAdmin','finishOrderByAdmin','cancelOrderByAdmin'] as const) {
+      const mutation='mutation { '+name+'(orderId:"'+ids.note+'") { _id } }';
+      for(const token of [tokens.a,tokens.store])expect((await gql(mutation,token)).errors[0].extensions.code).toBe('FORBIDDEN');
+      expect(orderService[name]).not.toHaveBeenCalled();
+      expect((await gql(mutation,tokens.admin)).data[name]._id).toBe(ids.note);
+      expect(String(orderService[name].mock.calls[0][0])).toBe(ids.admin);
+    }
+    const list='{ getOrdersByAdmin(input:{page:1,limit:10}) { _id } }';
+    expect((await gql(list,tokens.store)).errors[0].extensions.code).toBe('FORBIDDEN');
+    expect(orderService.getOrdersByAdmin).not.toHaveBeenCalled();
+    expect((await gql(list,tokens.admin)).data.getOrdersByAdmin).toEqual([]);
+    const detail='{ getOrderByAdmin(orderId:"'+ids.note+'") { _id } }';
+    expect((await gql(detail,tokens.a)).errors[0].extensions.code).toBe('FORBIDDEN');
+    expect((await gql(detail,tokens.admin)).data.getOrderByAdmin._id).toBe(ids.note);
   });
 
   it('rejects arbitrary direct notification creation for members while retaining admin notices', async () => {
