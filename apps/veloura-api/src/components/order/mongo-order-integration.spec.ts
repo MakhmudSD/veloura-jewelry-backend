@@ -2,6 +2,7 @@ import mongoose, { Connection, Model, Types } from 'mongoose';
 import { randomBytes } from 'crypto';
 import { BadRequestException, InternalServerErrorException } from '@nestjs/common';
 import { OrderService } from './order.service';
+import { ProductService } from '../product/product.service';
 import { InventoryState, OrderStatus } from '../../libs/enums/orders.enum';
 import { ProductStatus } from '../../libs/enums/product.enum';
 import OrderSchema from '../../schemas/Order.model';
@@ -116,6 +117,22 @@ suite('actual isolated MongoDB replica-set order transactions',()=>{
     await service.cancelOrderByAdmin(admin as any,String(old));
     expect(await stock()).toBe(3);
     expect((await orders.findById(old)).orderStatus).toBe(OrderStatus.CANCEL);
+  });
+
+  it.each([false,true])('prevents hard deletion of reserved product (legacy string productId: %s) and permits after release',async legacy=>{
+    const order=await create();
+    if(legacy)await items.collection.updateOne({orderId:new Types.ObjectId(String(order._id))},{$set:{productId:String(p1)}});
+    await service.processOrderByAdmin(admin as any,String(order._id));
+    await products.updateOne({_id:p1},{$set:{productStatus:ProductStatus.DELETE}});
+    const catalog=new ProductService(products,{} as any,{} as any,{} as any,items);
+    await expect(catalog.removeProductByAdmin(p1 as any)).rejects.toBeInstanceOf(BadRequestException);
+    expect(await stock()).toBe(1);
+    await service.cancelOrderByAdmin(admin as any,String(order._id));
+    expect(await stock()).toBe(3);
+    await catalog.removeProductByAdmin(p1 as any);
+    expect(await products.findById(p1)).toBeNull();
+    const history=await service.getMyOrders(buyer as any,{page:1,limit:10,orderStatus:OrderStatus.CANCEL});
+    expect(history[0].orderItems?.[0].productData?.productTitle).toBe('Synthetic original');
   });
 
   it('shows snapshot price/title after catalog changes in actual aggregation',async()=>{

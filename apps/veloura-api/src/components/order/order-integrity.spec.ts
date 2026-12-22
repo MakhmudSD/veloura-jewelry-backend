@@ -2,7 +2,7 @@ import { BadRequestException } from '@nestjs/common';
 import { Types } from 'mongoose';
 import { ProductStatus } from '../../libs/enums/product.enum';
 import { validateCart, validateCartAgainstProducts } from './order-integrity';
-import { assertCatalogPagination, catalogSearchLiteral } from '../product/catalog-search-policy';
+import { assertAvailableStock, assertCatalogPagination, catalogSearchLiteral } from '../product/catalog-search-policy';
 import { ProductService } from '../product/product.service';
 import { safeUploadPath } from '../member/member-upload-policy';
 
@@ -41,7 +41,7 @@ describe('bounded public catalog and uploads', () => {
   });
   it('accepts a signed-out catalog request with valid filters and rejects costly input before aggregation', async () => {
     const aggregate = jest.fn().mockReturnValue({ exec: async () => [{ list: [], metaCounter: [{ total: 0 }] }] });
-    const service = new ProductService({ aggregate } as any, {} as any, {} as any, {} as any);
+    const service = new ProductService({ aggregate } as any, {} as any, {} as any, {} as any, {} as any);
     await expect(service.getProducts(null as any, { page: 1, limit: 101, search: {} })).rejects.toBeInstanceOf(BadRequestException);
     expect(aggregate).not.toHaveBeenCalled();
     await expect(service.getProducts(null as any, { page: 1, limit: 10, search: { options: ['invalid-option'] } })).rejects.toBeInstanceOf(BadRequestException);
@@ -53,6 +53,13 @@ describe('bounded public catalog and uploads', () => {
     expect(match.productOrigin).toBe('Korea');
     expect(match.productTitle.$regex.test('A.*')).toBe(true);
     expect(match.productTitle.$regex.test('Arbitrary')).toBe(false);
+  });
+  it('rejects invalid available stock before store/admin product writes',async()=>{
+    for(const value of [-1,1.5,null,2147483648,NaN])expect(()=>assertAvailableStock(value)).toThrow(BadRequestException);
+    expect(()=>assertAvailableStock(0)).not.toThrow();
+    const service=new ProductService({} as any,{} as any,{} as any,{} as any,{} as any);
+    await expect(service.updateProduct(seller as any,{productStock:null} as any)).rejects.toBeInstanceOf(BadRequestException);
+    await expect(service.updateProductByAdmin({productStock:-1} as any)).rejects.toBeInstanceOf(BadRequestException);
   });
   it('only accepts known uploader directories and MIME-derived safe file extensions', () => {
     for (const target of ['article', 'product', 'member']) {

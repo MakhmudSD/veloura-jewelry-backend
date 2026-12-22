@@ -1,5 +1,5 @@
 import { ViewGroup } from '../../libs/enums/view.enum';
-import { BadRequestException, Injectable, InternalServerErrorException } from '@nestjs/common';
+import { BadRequestException, HttpException, Injectable, InternalServerErrorException, NotFoundException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { ViewService } from '../view/views.service';
 import { MemberService } from '../member/member.service';
@@ -7,7 +7,7 @@ import { ProductStatus } from '../../libs/dto/product/product';
 import { Direction, Message } from '../../libs/enums/common.enum';
 import { Products, Product } from '../../libs/dto/product/product';
 import { Model, ObjectId } from 'mongoose';
-import { assertCatalogPagination, catalogSearchLiteral } from './catalog-search-policy';
+import { assertCatalogPagination, assertAvailableStock, catalogSearchLiteral } from './catalog-search-policy';
 import { StatisticModifier, T } from '../../libs/types/common';
 import { ProductUpdate } from '../../libs/dto/product/product.update';
 import * as moment from 'moment';
@@ -22,6 +22,9 @@ import {
 import { LikeService } from '../like/like.service';
 import { LikeGroup } from '../../libs/enums/like.enum';
 import { LikeInput } from '../../libs/dto/like/like.input';
+import { OrderItem } from '../../libs/dto/orders/order.input.';
+import { InventoryState } from '../../libs/enums/orders.enum';
+import { runOrderTransaction } from '../order/order-transaction';
 
 @Injectable()
 export class ProductService {
@@ -30,6 +33,7 @@ export class ProductService {
 		private readonly memberService: MemberService,
 		private readonly viewService: ViewService,
 		private readonly likeService: LikeService,
+    @InjectModel('OrderItem') private readonly orderItemModel: Model<OrderItem>,
 	) {}
 
 	public async findById(id: ObjectId): Promise<Product | null> {
@@ -37,6 +41,7 @@ export class ProductService {
 	}
 
 	public async createProduct(input: ProductInput): Promise<Product> {
+    assertAvailableStock(input.productStock);
 		try {
 			const result: any = await this.productModel.create(input);
 
@@ -96,6 +101,7 @@ export class ProductService {
 
 	// updateProduct
 	public async updateProduct(memberId: ObjectId, input: ProductUpdate): Promise<Product> {
+    if (input.productStock !== undefined) assertAvailableStock(input.productStock);
 		const { productStatus } = input;
 		if (productStatus === ProductStatus.SOLD) {
 			input.soldAt = moment().toDate();
@@ -248,6 +254,7 @@ export class ProductService {
 	}
 
 	public async updateProductByAdmin(input: ProductUpdate): Promise<Product> {
+    if (input.productStock !== undefined) assertAvailableStock(input.productStock);
 		let { productStatus, soldAt, deletedAt } = input;
 
 		const search: T = {
@@ -276,16 +283,35 @@ export class ProductService {
 		return result;
 	}
 
-	public async removeProductByAdmin(productId: ObjectId): Promise<Product> {
-		const search: T = {
-			_id: productId,
-			productStatus: ProductStatus.DELETE,
-		};
-		const result = await this.productModel.findOneAndDelete(search).exec();
-		if (!result) throw new InternalServerErrorException(Message.REMOVE_FAILED);
-
-		return result;
-	}
+  public async removeProductByAdmin(productId: ObjectId): Promise<Product> {
+    const search = { _id:productId, productStatus:ProductStatus.DELETE };
+    try {
+      // Soft-deleted products remain available for inventory reconciliation.
+      // Check reserved orders and hard-delete the product in one transaction;
+      // concurrent reactivation/reservation modifies the same product and a
+      // stale deletion cannot commit over it.
+      return await runOrderTransaction(this.productModel.db,async session=>{
+        const product=await this.productModel.findOne(search).session(session).exec();
+        if(!product)throw new NotFoundException(Message.REMOVE_FAILED);
+        const blockers=await this.orderItemModel.aggregate([
+          {$match:{productId:{$in:[productId,String(productId)]}}},
+          {$lookup:{
+            from:'orders',localField:'orderId',foreignField:'_id',as:'reservation',
+            pipeline:[{$match:{inventoryState:InventoryState.RESERVED}},{$project:{_id:1}}],
+          }},
+          {$match:{'reservation.0':{$exists:true}}},
+          {$limit:1},{$project:{_id:1}},
+        ]).session(session).exec();
+        if(blockers.length)throw new BadRequestException('Product has an active inventory reservation');
+        const result=await this.productModel.findOneAndDelete(search,{session}).exec();
+        if(!result)throw new NotFoundException(Message.REMOVE_FAILED);
+        return result;
+      });
+    } catch(error) {
+      if(error instanceof HttpException)throw error;
+      throw new InternalServerErrorException('Product removal could not be confirmed');
+    }
+  }
 
 	/** PRIVATES **/
 	private shapeMatchQuery(match: T, input: ProductsInquiry): void {
