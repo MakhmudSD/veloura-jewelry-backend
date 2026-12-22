@@ -5,6 +5,7 @@ import {
   
   @WebSocketGateway({
 	cors: { origin: '*'},
+    maxPayload: 16 * 1024,
   })
   export class SocketGateway implements OnGatewayConnection, OnGatewayDisconnect {
 	private clients = new Set<WebSocket>();
@@ -37,7 +38,7 @@ import {
 	  // expect { data: string }
 	  const data = typeof body?.data === 'string' ? body.data : '';
 	  if (!data) return;
-	  this.broadcast({ event: 'message', data });
+	  // Legacy unauthenticated socket is only a public connectivity check. Do not relay client content.
 	}
   }
 

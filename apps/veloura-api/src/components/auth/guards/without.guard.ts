@@ -1,31 +1,25 @@
-import { CanActivate, ExecutionContext, Injectable } from '@nestjs/common';
+import { CanActivate, ExecutionContext, Injectable, UnauthorizedException } from '@nestjs/common';
 import { AuthService } from '../auth.service';
+import { authenticateRequest, requestFor } from './request-auth';
 
 @Injectable()
 export class WithoutGuard implements CanActivate {
-	constructor(private authService: AuthService) {}
+  constructor(private authService: AuthService) {}
 
-	async canActivate(context: ExecutionContext | any): Promise<boolean> {
-		console.info('--- @guard() Authentication [WithoutGuard] ---');
-
-		if (context.contextType === 'graphql') {
-			const request = context.getArgByIndex(2).req,
-				bearerToken = request.headers.authorization;
-
-			if (bearerToken) {
-				try {
-					const token = bearerToken.split(' ')[1],
-						authMember = await this.authService.verifyToken(token);
-					request.body.authMember = authMember;
-				} catch (err) {
-					request.body.authMember = null;
-				}
-			} else request.body.authMember = null;
-
-			console.log('memberNick[without] =>', request.body.authMember?.memberNick ?? 'none');
-			return true;
-		}
-
-		return true;
-	}
+  async canActivate(context: ExecutionContext): Promise<boolean> {
+    const request = requestFor(context);
+    if (!request) return false;
+    if (!request.headers?.authorization) {
+      request.user = null;
+      return true;
+    }
+    try {
+      await authenticateRequest(context, this.authService);
+    } catch (error) {
+      if (!(error instanceof UnauthorizedException)) throw error;
+      // Public catalog remains usable when a client's cached token has expired.
+      request.user = null;
+    }
+    return true;
+  }
 }

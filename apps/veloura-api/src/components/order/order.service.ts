@@ -1,6 +1,8 @@
-import { Injectable, InternalServerErrorException } from '@nestjs/common';
+import { BadRequestException, Injectable, InternalServerErrorException, NotFoundException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, ObjectId } from 'mongoose';
+import { validateCart, validateCartAgainstProducts } from './order-integrity';
+import { ProductStatus } from '../../libs/enums/product.enum';
 import { Order } from '../../libs/dto/orders/order';
 import { OrderInquiry, OrderItem, OrderItemInput } from '../../libs/dto/orders/order.input.';
 import { MemberService } from '../member/member.service';
@@ -27,106 +29,73 @@ export class OrderService {
 	) {}
 
 	async createOrder(memberId: ObjectId, input: OrderItemInput[]): Promise<Order> {
-		const amount = input.reduce((acc, item) => acc + item.itemPrice * item.itemQuantity, 0);
-		const delivery = amount < 500000 ? 30000 : 0;
+    const ids = validateCart(input);
+    const products = await this.productModel.find({
+      _id: { $in: ids }, productStatus: ProductStatus.AVAILABLE,
+    }).populate('memberId', 'memberNick').lean().exec();
+    const { amount, delivery, items } = validateCartAgainstProducts(input, products);
 
-		try {
-			// 1) Create order
-			const newOrder = await this.orderModel.create({
-				orderTotal: amount + delivery,
-				orderDelivery: delivery,
-				memberId,
-			});
+    // All existence, price and quantity checks precede the first write.
+    // Build item snapshots from the same server-side product read as the total.
+    let order: Order;
+    try {
+      order = await this.orderModel.create({
+        orderTotal: amount + delivery, orderDelivery: delivery, memberId,
+      });
+      await this.orderItemModel.insertMany(items.map(item => ({ ...item, orderId: order._id })));
+    } catch {
+      // We cannot promise atomic multi-document writes in all deployments. A
+      // failed item write triggers scoped best-effort cleanup of this new order only.
+      if (order!) {
+        try {
+          await this.orderItemModel.deleteMany({ orderId: order._id });
+          await this.orderModel.deleteOne({ _id: order._id, memberId });
+        } catch {
+          console.error('Order item rollback failed');
+        }
+      }
+      throw new InternalServerErrorException('Create failed.');
+    }
 
-			// 2) Save items
-			await this.recordOrderItems(shapeIntoMongoObjectId(newOrder._id), input);
-
-			// 3) Resolve BUYER (must exist as Member)
-			const buyerDoc = await this.memberModel.findById(memberId).lean();
-			const buyerNick = buyerDoc?.memberNick || 'A customer';
-
-			// 4) Resolve SELLERS from products (unique member ids)
-			const productIds = input.map((i) => i.productId);
-			const products = await Promise.all(productIds.map((id) => this.productService.findById(id)));
-			const rawSellerIds = products
-				.map((p) => (p as any)?.memberId || (p as any)?.ownerId || (p as any)?.authorId)
-				.filter(Boolean)
-				.map((id: any) => String(id));
-
-			const sellerIdsUnique = Array.from(new Set(rawSellerIds)).map(shapeIntoMongoObjectId);
-
-			// 5) Verify sellers actually exist in Member collection
-			const sellersDocs = sellerIdsUnique.length
-				? await this.memberModel.find({ _id: { $in: sellerIdsUnique } }, { _id: 1 }).lean()
-				: [];
-			const existingSellerIds = new Set(sellersDocs.map((d) => String(d._id)));
-
-			// 6) Notify SELLERS (receiver = seller member id). Skip invalid/self ids.
-			await Promise.all(
-				Array.from(existingSellerIds).map(async (sid) => {
-					if (sid === String(memberId)) return;
-					await this.notificationService.notify({
-						receiverId: shapeIntoMongoObjectId(sid),
-						authorId: memberId,
-						type: NotificationType.ORDER,
-						group: NotificationGroup.PRODUCT,
-						title: 'New order',
-						desc: `${buyerNick} placed an order.`,
-						refId: newOrder._id,
-					});
-				}),
-			);
-
-			const anySellerId = sellersDocs[0]?._id || memberId;
-			await this.notificationService.notify({
-				receiverId: memberId,
-				authorId: anySellerId,
-				type: NotificationType.ORDER,
-				group: NotificationGroup.PRODUCT,
-				title: 'Order created',
-				desc: 'Your order has been created.',
-				refId: newOrder._id,
-			});
-
-			return newOrder;
-		} catch (err) {
-			console.error('ERROR on createOrder:', err);
-			throw new InternalServerErrorException('Create failed.');
-		}
-	}
-
-	async recordOrderItems(orderId: ObjectId, items: OrderItemInput[]) {
-		const enrichedItems = await Promise.all(
-			items.map(async (item) => {
-				const product = await this.productModel.findById(item.productId).populate('memberId', 'memberNick').lean();
-
-				return {
-					orderId,
-					productId: item.productId,
-					itemQuantity: item.itemQuantity,
-					itemPrice: item.itemPrice,
-					productData: {
-						_id: product?._id,
-						productTitle: product?.productTitle,
-						productPrice: product?.productPrice,
-						productImages: Array.isArray(product?.productImages) ? product.productImages : [],
-						memberId: (product?.memberId as any)?._id || product?.memberId || null,
-						memberNick: (product as any)?.memberId?.memberNick || '',
-					},
-				};
-			}),
-		);
-
-		await this.orderItemModel.insertMany(enrichedItems);
-	}
+    // An ancillary notification failure must not tell the buyer to retry an
+    // order whose writes already succeeded. No automatic retries.
+    try {
+      const buyer = await this.memberModel.findById(memberId).select('memberNick').lean();
+      const distinctSellers = [...new Set(items.map(item => String(item.productData.memberId)).filter(id => /^[a-fA-F0-9]{24}$/.test(id) && id !== String(memberId)))];
+      const sellers = distinctSellers.length
+        ? await this.memberModel.find({ _id: { $in: distinctSellers } }, { _id: 1 }).lean() : [];
+      const sellerIds = sellers.map(seller => seller._id);
+      for (const sellerId of sellerIds) {
+        await this.notificationService.notify({
+          receiverId: sellerId as any, authorId: memberId,
+          type: NotificationType.ORDER, group: NotificationGroup.PRODUCT,
+          title: 'New order', desc: `${buyer?.memberNick || 'A customer'} placed an order.`,
+          refId: order._id,
+        });
+      }
+      if (sellerIds.length) {
+        await this.notificationService.notify({
+          receiverId: memberId, authorId: sellerIds[0] as any,
+          type: NotificationType.ORDER, group: NotificationGroup.PRODUCT,
+          title: 'Order created', desc: 'Your order has been created.', refId: order._id,
+        });
+      }
+    } catch {
+      console.error('Order created; notification delivery failed');
+    }
+    return order;
+  }
 
 	async getMyOrders(memberId: ObjectId, inquiry: OrderInquiry): Promise<Order[]> {
 		if (!memberId) {
 			throw new Error('Invalid memberId');
 		}
 
-		const page = Math.max(1, inquiry.page || 1);
-		const limit = Math.max(1, inquiry.limit || 10);
+		if (!Number.isInteger(inquiry.page) || inquiry.page < 1 || inquiry.page > 10000
+      || !Number.isInteger(inquiry.limit) || inquiry.limit < 1 || inquiry.limit > 100) {
+      throw new BadRequestException('Invalid order pagination');
+    }
+    const { page, limit } = inquiry;
 
 		const result = await this.orderModel
 			.aggregate([
@@ -179,37 +148,21 @@ export class OrderService {
 		return result ?? [];
 	}
 
-	public async updateOrder(memberId: ObjectId, input: OrderUpdateInput): Promise<Order> {
-		if (!memberId) {
-			throw new Error('Invalid memberId');
-		}
-
-		const shapedMemberId = shapeIntoMongoObjectId(memberId);
-		const orderId = shapeIntoMongoObjectId(input.orderId);
-		const orderStatus = input.orderStatus;
-
-		console.log('Updating order with:', {
-			memberId: shapedMemberId.toString(),
-			orderId: orderId.toString(),
-			orderStatus,
-		});
-
-		const updateData: Partial<Order> = { orderStatus };
-
-		const updatedOrder = await this.orderModel
-			.findOneAndUpdate({ memberId: shapedMemberId, _id: orderId }, updateData, { new: true })
-			.exec();
-
-		if (!updatedOrder) {
-			console.error('No order found to update for given memberId and orderId');
-			throw new Error(Message.UPDATE_FAILED);
-		}
-
-		if (orderStatus === OrderStatus.PROCESS) {
-			await this.memberService.addUserPoint(shapedMemberId, 10000);
-			console.log(`Added 10000 points to memberId: ${shapedMemberId}`);
-		}
-
-		return updatedOrder as Order;
-	}
+  public async updateOrder(memberId: ObjectId, input: OrderUpdateInput): Promise<Order> {
+    if (!memberId || !/^[a-fA-F0-9]{24}$/.test(input.orderId)) throw new BadRequestException('Invalid order');
+    // Buyer actions may cancel or remove completed/cancelled orders, never self-award
+    // process/finish status or points. Eligibility and ownership are one atomic filter.
+    const allowedPrevious = input.orderStatus === OrderStatus.CANCEL
+      ? [OrderStatus.PAUSE, OrderStatus.PROCESS]
+      : input.orderStatus === OrderStatus.DELETE
+        ? [OrderStatus.FINISH, OrderStatus.CANCEL] : null;
+    if (!allowedPrevious) throw new BadRequestException('Order status cannot be set by the buyer');
+    const updated = await this.orderModel.findOneAndUpdate({
+      memberId: shapeIntoMongoObjectId(memberId),
+      _id: shapeIntoMongoObjectId(input.orderId),
+      orderStatus: { $in: allowedPrevious },
+    }, { orderStatus: input.orderStatus }, { new: true }).exec();
+    if (!updated) throw new NotFoundException('Order not found or update not allowed');
+    return updated as Order;
+  }
 }

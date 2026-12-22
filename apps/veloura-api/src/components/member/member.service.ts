@@ -1,7 +1,8 @@
 import { publicSignupRole, withoutSelfRoleChange } from './member-role-policy';
+import { assertCatalogPagination, catalogSearchLiteral } from '../product/catalog-search-policy';
 import { MemberStatus, MemberType } from './../../libs/enums/member.enum';
 import { AuthService } from './../auth/auth.service';
-import { BadRequestException, Injectable, InternalServerErrorException } from '@nestjs/common';
+import { BadRequestException, Injectable, InternalServerErrorException, UnauthorizedException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, ObjectId } from 'mongoose';
 import { Member, Members } from '../../libs/dto/member/member';
@@ -37,7 +38,7 @@ export class MemberService {
 			result.accessToken = await this.authService.createToken(result);
 			return result;
 		} catch (err) {
-			console.log('ERROR on service Model of signup', err.message);
+			console.log('Signup failed');
 			throw new BadRequestException(Message.USED_MEMBER_NICK_OR_PHONE);
 		}
 	}
@@ -47,32 +48,24 @@ export class MemberService {
 		const { memberNick, memberPassword } = input;
 		const response = await this.memberModel.findOne({ memberNick }).select('+memberPassword').exec();
 
-		if (!response) {
-			throw new InternalServerErrorException(Message.NO_MEMBER_NICK);
+		if (!response || response.memberStatus !== MemberStatus.ACTIVE || !response.memberPassword) {
+			throw new UnauthorizedException(Message.NOT_AUTHENTICATED);
 		}
+		const isMatch = await this.authService.comparePasswords(memberPassword, response.memberPassword);
+		if (!isMatch) throw new UnauthorizedException(Message.NOT_AUTHENTICATED);
 
-		if (!response || response.memberStatus === MemberStatus.DELETE) {
-			throw new InternalServerErrorException(Message.NO_MEMBER_NICK);
-		} else if (!response || response.memberStatus === MemberStatus.BLOCK) {
-			throw new InternalServerErrorException(Message.BLOCKED_USER);
-		}
-
-		if (!response.memberPassword) {
-			throw new InternalServerErrorException(Message.NO_PASSWORD_FOUND);
-		}
-
-		const isMatch = await this.authService.comparePasswords(input.memberPassword, response.memberPassword);
-		if (!isMatch) {
-			throw new InternalServerErrorException(Message.WRONG_PASSWORD);
-		}
 		response.accessToken = await this.authService.createToken(response);
 		return response;
 	}
 
 	// updateMember
 	public async updateMember(memberId: ObjectId, input: MemberUpdate): Promise<Member> {
+		const safeUpdate = withoutSelfRoleChange(input);
+		delete safeUpdate._id;
+		if (safeUpdate.memberPassword != null) safeUpdate.memberPassword = await this.authService.hashPassword(safeUpdate.memberPassword);
+		else delete safeUpdate.memberPassword;
 		const result: Member | null = await this.memberModel
-			.findOneAndUpdate({ _id: memberId, memberStatus: MemberStatus.ACTIVE }, withoutSelfRoleChange(input), { new: true })
+			.findOneAndUpdate({ _id: memberId, memberStatus: MemberStatus.ACTIVE }, safeUpdate, { new: true })
 			.exec();
 		if (!result) throw new InternalServerErrorException(Message.UPDATE_FAILED);
 		result.accessToken = await this.authService.createToken(result);
@@ -117,12 +110,12 @@ export class MemberService {
 
 	// getStores
 	public async getStores(memberId: ObjectId, input: StoreInquiry): Promise<Members> {
+		assertCatalogPagination(input);
 		const { text } = input.search;
 		const match: T = { memberType: MemberType.STORE, memberStatus: MemberStatus.ACTIVE };
 		const sort: T = { [input?.sort ?? 'createdAt']: toMongoDir(input?.direction) };
 
-		if (text) match.memberNick = { $regex: new RegExp(text, 'i') };
-		console.log('match', match);
+		if (text) match.memberNick = { $regex: new RegExp(catalogSearchLiteral(text), 'i') };
 
 		const result = await this.memberModel
 			.aggregate([
@@ -162,12 +155,13 @@ export class MemberService {
 
 	// getAllMembersByAdmin
 	public async getAllMembersByAdmin(input: MembersInquiry): Promise<Members> {
+		assertCatalogPagination(input);
 		const { memberStatus, memberType, text } = input.search;
 		const match: T = {};
 		const sort: T = { [input?.sort ?? 'createdAt']: toMongoDir(input?.direction) };
 
-		if (text) match.memberNick = { $regex: new RegExp(text, 'i') };
-		console.log('match', match);
+		if (text) match.memberNick = { $regex: new RegExp(catalogSearchLiteral(text), 'i') };
+
 		if (memberStatus) match.memberStatus = memberStatus;
 		if (memberType) match.memberType = memberType;
 
@@ -189,8 +183,11 @@ export class MemberService {
 
 	// updateMemberByAdmin
 	public async updateMemberByAdmin(input: MemberUpdate): Promise<Member> {
+		const { _id, ...safeUpdate } = input;
+		if (safeUpdate.memberPassword != null) safeUpdate.memberPassword = await this.authService.hashPassword(safeUpdate.memberPassword);
+		else delete safeUpdate.memberPassword;
 		const result: Member | null = await this.memberModel
-			.findOneAndUpdate({ _id: input._id }, input, { new: true })
+			.findOneAndUpdate({ _id }, safeUpdate, { new: true })
 			.exec();
 		if (!result) throw new InternalServerErrorException(Message.UPDATE_FAILED);
 		return result;

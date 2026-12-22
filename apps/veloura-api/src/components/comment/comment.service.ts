@@ -33,7 +33,7 @@ export class CommentService {
 		try {
 			result = await this.commentModel.create(input);
 		} catch (err) {
-			console.log('ERROR on service Model of createComment', err?.message);
+			console.log('ERROR on service Model of createComment');
 			throw new BadRequestException(Message.CREATE_FAILED);
 		}
 
@@ -79,7 +79,7 @@ export class CommentService {
 				});
 			}
 		} catch (err) {
-			console.error('Failed to create notification for comment:', err);
+			console.error('Failed to create notification for comment:');
 		}
 
 		// ---- Stats updates ----

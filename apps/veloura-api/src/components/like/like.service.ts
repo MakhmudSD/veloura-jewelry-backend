@@ -99,7 +99,7 @@ export class LikeService {
 					});
 				}
 			} catch (err) {
-				console.error('ERROR on toggleLike:', err);
+				console.error('ERROR on toggleLike:');
 				throw new BadRequestException(Message.CREATE_FAILED);
 			}
 		}
@@ -180,7 +180,6 @@ export class LikeService {
 			])
 			.exec();
 
-		console.log('data:', data);
 		const result: Products = { list: [], metaCounter: data[0].metaCounter };
 		result.list = data[0].list.map((ele) => ele.favoriteProduct);
 		return result;

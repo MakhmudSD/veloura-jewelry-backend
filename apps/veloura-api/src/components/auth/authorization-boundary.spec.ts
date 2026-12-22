@@ -1,0 +1,276 @@
+import { INestApplication, ValidationPipe, UseGuards, UnauthorizedException } from '@nestjs/common';
+import { Test } from '@nestjs/testing';
+import { JwtService } from '@nestjs/jwt';
+import { getModelToken } from '@nestjs/mongoose';
+import { GraphQLModule, Query, Resolver } from '@nestjs/graphql';
+import { ApolloDriver } from '@nestjs/apollo';
+import { WsAdapter } from '@nestjs/platform-ws';
+import * as request from 'supertest';
+import { WebSocket } from 'ws';
+import { AddressInfo } from 'net';
+import { Types } from 'mongoose';
+import { AuthService } from './auth.service';
+import { WithoutGuard } from './guards/without.guard';
+import { RolesGuard } from './guards/roles.guard';
+import { Roles } from './decorators/roles.decorator';
+import { AuthMember } from './decorators/authMember.decorator';
+import { MemberType, MemberStatus } from '../../libs/enums/member.enum';
+import { Member } from '../../libs/dto/member/member';
+import { MemberPrivacyResolver } from '../member/member-privacy.resolver';
+import { ContactResolver } from '../contact/contact.resolver';
+import { ContactService } from '../contact/contact.service';
+import { NotificationResolver } from '../notification/notification.resolver';
+import { NotificationService } from '../notification/notification.service';
+import { NotificationGateway } from '../notification/notification.gateway';
+import { formatGraphqlError } from '../../libs/format-graphql-error';
+import { SocketGateway } from '../../socket/socket.gateway';
+
+const ids = {
+  a: 'aaaaaaaaaaaaaaaaaaaaaaaa',
+  b: 'bbbbbbbbbbbbbbbbbbbbbbbb',
+  admin: 'cccccccccccccccccccccccc',
+  store: 'dddddddddddddddddddddddd',
+  note: 'eeeeeeeeeeeeeeeeeeeeeeee',
+};
+const member = (id: string, type: MemberType) => ({
+  _id: new Types.ObjectId(id), memberStatus: MemberStatus.ACTIVE, memberType: type,
+  memberNick: 'Synthetic member', memberPhone: 'SYNTHETIC-CONTACT',
+  memberAddress: 'SYNTHETIC-ADDRESS',
+});
+const shopper = member(ids.a, MemberType.USER);
+const store = member(ids.store, MemberType.STORE);
+
+@Resolver()
+class SyntheticPublicResolver {
+  @UseGuards(WithoutGuard)
+  @Query(() => Member)
+  syntheticShopper() { return shopper; }
+
+  @UseGuards(WithoutGuard)
+  @Query(() => Member)
+  syntheticStore() { return store; }
+
+  @UseGuards(RolesGuard)
+  @Query(() => String)
+  syntheticMissingRoleMetadata() { return 'should never resolve'; }
+
+  @Roles(MemberType.USER, MemberType.STORE)
+  @UseGuards(RolesGuard)
+  @Query(() => String)
+  syntheticCurrentMember(@AuthMember() member: Member) {
+    return `${member._id}:${member.memberNick}:${member.memberType}`;
+  }
+}
+
+describe('Veloura GraphQL and WebSocket authorization boundaries (synthetic, no external DB)', () => {
+  let app: INestApplication;
+  const jwt = new JwtService({ secret: 'offline-test-fixture-only', signOptions: { expiresIn: '10m' } });
+  let tokens: Record<string, string>;
+  let accounts: Record<string, ReturnType<typeof member>>;
+  const findOne = jest.fn();
+  const contacts = { findAll: jest.fn(), create: jest.fn() };
+  const aggregate = jest.fn();
+  const update = jest.fn();
+  const remove = jest.fn();
+  const sockets: WebSocket[] = [];
+  let base: string;
+
+  beforeAll(async () => {
+    tokens = {
+      a: await jwt.signAsync({ _id: ids.a, memberType: MemberType.ADMIN }), // stale role claim
+      b: await jwt.signAsync({ _id: ids.b, memberType: MemberType.USER }),
+      admin: await jwt.signAsync({ _id: ids.admin, memberType: MemberType.USER }), // stale lower role
+      incomplete: await jwt.signAsync({ memberType: MemberType.ADMIN }),
+      expired: await jwt.signAsync({ _id: ids.a }, { expiresIn: -1 }),
+    };
+    const module = await Test.createTestingModule({
+      imports: [GraphQLModule.forRoot({ driver: ApolloDriver, autoSchemaFile: true, formatError: formatGraphqlError })],
+      providers: [
+        AuthService, ContactResolver, NotificationResolver, NotificationService, NotificationGateway,
+        SocketGateway, MemberPrivacyResolver, SyntheticPublicResolver,
+        { provide: JwtService, useValue: jwt },
+        { provide: getModelToken('Member'), useValue: { findOne } },
+        { provide: getModelToken('Notification'), useValue: { aggregate, findOneAndUpdate: update, findOneAndDelete: remove } },
+        { provide: ContactService, useValue: contacts },
+      ],
+    }).compile();
+    app = module.createNestApplication();
+    app.useGlobalPipes(new ValidationPipe());
+    app.useWebSocketAdapter(new WsAdapter(app));
+    await app.listen(0, '127.0.0.1');
+    base = 'ws://127.0.0.1:' + (app.getHttpServer().address() as AddressInfo).port;
+  });
+
+  beforeEach(() => {
+    accounts = { [ids.a]: shopper, [ids.b]: member(ids.b, MemberType.USER), [ids.admin]: member(ids.admin, MemberType.ADMIN) };
+    findOne.mockReset().mockImplementation(({ _id, memberStatus }) => ({
+      select: () => ({ lean: () => ({ exec: async () => {
+        const found = accounts[String(_id)];
+        return found?.memberStatus === memberStatus ? found : null;
+      } }) }),
+    }));
+    contacts.findAll.mockReset().mockResolvedValue([]);
+    contacts.create.mockReset().mockResolvedValue({ _id: ids.note, name: 'Synthetic', email: 'fixture@example.test', subject: 'Fixture', message: 'Fixture' });
+    aggregate.mockReset().mockReturnValue({ exec: async () => [{ list: [], metaCounter: [{ total: 0 }] }] });
+    update.mockReset().mockImplementation(filter => Promise.resolve(String(filter.receiverId) === ids.a ? { _id: ids.note } : null));
+    remove.mockReset().mockImplementation(filter => Promise.resolve(String(filter.receiverId) === ids.a ? {} : null));
+  });
+
+  afterEach(() => {
+    for (const socket of sockets.splice(0)) socket.terminate();
+  });
+  afterAll(async () => { await app?.close(); });
+
+  async function gql(query: string, token?: string, raw = false) {
+    const req = request(app.getHttpServer()).post('/graphql').send({ query });
+    if (token) req.set('Authorization', raw ? token : 'Bearer ' + token);
+    return (await req.expect(200)).body;
+  }
+
+  it.each([undefined, 'expired', 'incomplete', 'malformed'])('denies contacts before DB service for %s', async (which) => {
+    const response = await gql('{ findAllContacts { _id } }', which ? tokens[which] ?? 'bad-token' : undefined);
+    expect(response.errors[0].extensions.code).toBe('UNAUTHENTICATED');
+    expect(contacts.findAll).not.toHaveBeenCalled();
+    expect(findOne).not.toHaveBeenCalled();
+  });
+
+  it('checks current account roles and blocks stale or revoked admin access', async () => {
+    expect((await gql('{ findAllContacts { _id } }', tokens.a)).errors[0].extensions.code).toBe('FORBIDDEN');
+    expect(contacts.findAll).not.toHaveBeenCalled();
+    expect((await gql('{ findAllContacts { _id } }', tokens.admin)).data.findAllContacts).toEqual([]);
+    expect(contacts.findAll).toHaveBeenCalledTimes(1);
+    accounts[ids.admin] = { ...accounts[ids.admin], memberStatus: MemberStatus.BLOCK };
+    expect((await gql('{ findAllContacts { _id } }', tokens.admin)).errors[0].extensions.code).toBe('UNAUTHENTICATED');
+    expect(contacts.findAll).toHaveBeenCalledTimes(1);
+  });
+
+  it('fails closed when role metadata is absent and preserves the current Member projection used by existing role checks', async () => {
+    const missing = await gql('{ syntheticMissingRoleMetadata }', tokens.a);
+    expect(missing.errors[0].extensions.code).toBe('FORBIDDEN');
+    const current = await gql('{ syntheticCurrentMember }', tokens.a);
+    expect(current.data.syntheticCurrentMember).toBe(ids.a + ':Synthetic member:USER');
+  });
+
+  it('blocks non-Bearer headers and preserves the unauthenticated contact submission', async () => {
+    expect((await gql('{ findAllContacts { _id } }', 'Basic ' + tokens.admin, true)).errors[0].extensions.code).toBe('UNAUTHENTICATED');
+    const submitted = await gql('mutation { createContact(createContactInput:{ name:"Synthetic", email:"fixture@example.test", subject:"Fixture", message:"Fixture" }) { _id } }');
+    expect(submitted.data.createContact._id).toBe(ids.note);
+    expect(contacts.create).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects arbitrary direct notification creation for members while retaining admin notices', async () => {
+    const service = app.get(NotificationService);
+    const create = jest.spyOn(service, 'createNotification').mockResolvedValue({ _id: ids.note } as any);
+    const query = 'mutation { createNotification(input:{notificationType:NOTICE,notificationGroup:MEMBER,notificationTitle:"Synthetic",receiverId:"'+ids.b+'",authorId:"'+ids.b+'"}) { _id } }';
+    try {
+      expect((await gql(query, tokens.a)).errors[0].extensions.code).toBe('FORBIDDEN');
+      expect(create).not.toHaveBeenCalled();
+      expect((await gql(query, tokens.admin)).data.createNotification._id).toBe(ids.note);
+      expect(String(create.mock.calls[0][0].authorId)).toBe(ids.admin);
+    } finally { create.mockRestore(); }
+  });
+  it('rejects external notification owner or excessive pagination before an aggregation, preserves own owner', async () => {
+    const result = await gql('{ getNotifications(input:{page:1,limit:10,search:{ownerId:"'+ids.b+'"}}) { total } }', tokens.a);
+    expect(result.errors[0].extensions.code).toBe('FORBIDDEN');
+    expect(aggregate).not.toHaveBeenCalled();
+    const excessive = await gql('{ getNotifications(input:{page:1,limit:101}) { total } }', tokens.a);
+    expect(excessive.errors[0].extensions.code).toBe('BAD_REQUEST');
+    expect(aggregate).not.toHaveBeenCalled();
+    const own = await gql('{ getNotifications(input:{page:1,limit:10,search:{ownerId:"'+ids.a+'"}}) { total } }', tokens.a);
+    expect(own.data.getNotifications.total).toBe(0);
+    expect(String(aggregate.mock.calls[0][0][0].$match.receiverId)).toBe(ids.a);
+  });
+
+  it('scopes notification read and delete to recipient in the atomic model filters', async () => {
+    const read = 'mutation { markNotificationRead(notificationId:"'+ids.note+'") { _id } }';
+    const del = 'mutation { deleteNotificationById(id:"'+ids.note+'") { success message } }';
+    expect((await gql(read, tokens.b)).errors[0].message).toBe('Notification not found');
+    expect(update.mock.calls[0][0]).toMatchObject({ _id: ids.note });
+    expect(String(update.mock.calls[0][0].receiverId)).toBe(ids.b);
+    expect((await gql(del, tokens.b)).data.deleteNotificationById.success).toBe(false);
+    expect(String(remove.mock.calls[0][0].receiverId)).toBe(ids.b);
+    expect((await gql(read, tokens.a)).data.markNotificationRead._id).toBe(ids.note);
+    expect((await gql(del, tokens.a)).data.deleteNotificationById.success).toBe(true);
+  });
+
+  it('redacts non-store contact details from outsiders, preserves storefront and owner/admin contracts', async () => {
+    const query = '{ syntheticShopper { memberPhone memberAddress } syntheticStore { memberPhone memberAddress } }';
+    const anonymous = (await gql(query)).data;
+    expect(anonymous.syntheticShopper).toEqual({ memberPhone: '', memberAddress: null });
+    expect(anonymous.syntheticStore).toEqual({ memberPhone: 'SYNTHETIC-CONTACT', memberAddress: 'SYNTHETIC-ADDRESS' });
+    expect((await gql(query, tokens.b)).data.syntheticShopper.memberPhone).toBe('');
+    expect((await gql(query, tokens.a)).data.syntheticShopper.memberPhone).toBe('SYNTHETIC-CONTACT');
+    expect((await gql(query, tokens.admin)).data.syntheticShopper.memberAddress).toBe('SYNTHETIC-ADDRESS');
+    expect((await gql(query, tokens.expired)).data.syntheticShopper.memberPhone).toBe('');
+  });
+
+  async function open(path: string) {
+    const socket = new WebSocket(base + path);
+    sockets.push(socket);
+    await new Promise<void>((resolve, reject) => { socket.once('open', resolve); socket.once('error', reject); });
+    return socket;
+  }
+  function nextMessage(socket: WebSocket): Promise<any> {
+    return new Promise(resolve => socket.once('message', data => resolve(JSON.parse(String(data)))));
+  }
+  function nextClose(socket: WebSocket): Promise<number> {
+    return new Promise(resolve => socket.once('close', resolve));
+  }
+
+  it('requires first-message JWT, ignores URL identity, isolates recipients and rechecks account status on delivery', async () => {
+    const gateway = app.get(NotificationGateway);
+    const a = await open('/ws?userId=' + ids.b);
+    const ack = nextMessage(a);
+    a.send(JSON.stringify({ kind: 'authenticate', token: tokens.a, userId: ids.b }));
+    expect(await ack).toEqual({ kind: 'authenticated' });
+    const b = await open('/ws');
+    const ackB = nextMessage(b);
+    b.send(JSON.stringify({ kind: 'authenticate', token: tokens.b }));
+    await ackB;
+    const seenB = jest.fn();
+    b.on('message', seenB);
+    const note = nextMessage(a);
+    await gateway.sendNotification(ids.a, { kind: 'notification:new', title: 'Synthetic' });
+    expect(await note).toEqual({ kind: 'notification:new', title: 'Synthetic' });
+    expect(seenB).not.toHaveBeenCalled();
+    accounts[ids.a] = { ...shopper, memberStatus: MemberStatus.BLOCK };
+    const closed = nextClose(a);
+    await gateway.sendNotification(ids.a, { kind: 'notification:new' });
+    expect(await closed).toBe(1008);
+  });
+
+  it('fails closed for URL-only authentication and invalid JWTs', async () => {
+    const urlOnly = await open('/ws?userId='+ids.a+'&token='+tokens.a);
+    const close1 = nextClose(urlOnly);
+    urlOnly.send(JSON.stringify({ kind: 'ping' }));
+    expect(await close1).toBe(1008);
+    const bad = await open('/ws');
+    const close2 = nextClose(bad);
+    bad.send(JSON.stringify({ kind: 'authenticate', token: 'invalid' }));
+    expect(await close2).toBe(1008);
+  });
+
+  it('expires an authenticated socket without needing a new inbound request', async () => {
+    const token = await jwt.signAsync({ _id: ids.a }, { expiresIn: 2 });
+    const socket = await open('/ws');
+    const ack = nextMessage(socket);
+    socket.send(JSON.stringify({ kind: 'authenticate', token }));
+    expect(await ack).toEqual({ kind: 'authenticated' });
+    expect(await nextClose(socket)).toBe(1008);
+  });
+
+  it('sanitizes internal errors and retains client error code shape', () => {
+    expect(formatGraphqlError({ message: 'synthetic DB password', extensions: { code: 'INTERNAL_SERVER_ERROR', stacktrace: ['secret'] } })).toEqual({
+      code: 'INTERNAL_SERVER_ERROR', message: 'Something went wrong. Please try again.', extensions: { code: 'INTERNAL_SERVER_ERROR' },
+    });
+  });
+
+  it('token creation does not include password or old access token', async () => {
+    const auth = app.get(AuthService);
+    const signed = await auth.createToken({ ...shopper, memberPassword: 'synthetic-password', accessToken: 'old-token' } as any);
+    const claims = jwt.decode(signed) as any;
+    expect(claims.memberPassword).toBeUndefined();
+    expect(claims.accessToken).toBeUndefined();
+    expect(claims._id).toBe(ids.a);
+  });
+});

@@ -7,7 +7,7 @@ import { ApolloDriver } from '@nestjs/apollo';
 import { AppResolver } from './app.resolver';
 import { ComponentsModule } from './components/components.module';
 import { DatabaseModule } from './database/database.module';
-import { T } from './libs/types/common';
+import { formatGraphqlError } from './libs/format-graphql-error';
 import { SocketModule } from './socket/socket.module';
 
 @Module({
@@ -20,15 +20,7 @@ import { SocketModule } from './socket/socket.module';
 			uploads: false,
 			autoSchemaFile: true,
 			csrfPrevention: false,
-			formatError: (error: T) => {
-				const graphqlFormattedError = {
-					code: error?.extensions.code,
-					message:
-						error?.extensions?.exception?.response?.message || error?.extensions?.response?.message || error?.message,
-				};
-				console.log('GRAPHQL Global Error', graphqlFormattedError);
-				return graphqlFormattedError;
-			},
+			formatError: formatGraphqlError,
 		}),
 		ComponentsModule,
 		DatabaseModule,

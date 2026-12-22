@@ -20,12 +20,12 @@ async function bootstrap() {
 		req.url = pathname.replace(/\/{2,}/g, '/') + (query ? `?${query}` : '');
 		next();
 	});
-	app.use(graphqlUploadExpress({ maxFile: 15000000, maxFiles: 10 }));
+	app.use(graphqlUploadExpress({ maxFileSize: 15000000, maxFiles: 10 }));
 	// Seed data references images as /img/products/<file>, but the files live in ./uploads.
 	// Serve both paths from the same absolute directory so it resolves regardless of CWD.
 	const uploadsDir = path.join(process.cwd(), 'uploads');
-	app.use('/uploads', express.static(uploadsDir));
-	app.use('/img/products', express.static(uploadsDir));
+	app.use('/uploads', express.static(uploadsDir, { setHeaders: (res) => res.setHeader('X-Content-Type-Options', 'nosniff') }));
+	app.use('/img/products', express.static(uploadsDir, { setHeaders: (res) => res.setHeader('X-Content-Type-Options', 'nosniff') }));
 
 	app.useWebSocketAdapter(new WsAdapter(app));
 	await app.listen(process.env.PORT_API ?? 3000);

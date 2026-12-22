@@ -61,7 +61,7 @@ export class BoardArticleResolver {
 		@Args('input') input: BoardArticlesInquiry,
 		@AuthMember('_id') memberId: ObjectId,
 	): Promise<BoardArticles> {
-		console.log('Query: getBoardArticles', input);
+		console.log('Query: getBoardArticles');
 		return await this.boardArticleService.getBoardArticles(memberId, input);
 	}
 
@@ -84,7 +84,7 @@ export class BoardArticleResolver {
 		@Args('input') input: AllBoardArticlesInquiry,
 		@AuthMember('_id') memberId: ObjectId,
 	): Promise<BoardArticles> {
-		console.log('Query: getAllBoardArticlesByAdmin', input);
+		console.log('Query: getAllBoardArticlesByAdmin');
 		return await this.boardArticleService.getAllBoardArticlesByAdmin(memberId, input);
 	}
 
@@ -92,7 +92,7 @@ export class BoardArticleResolver {
 	@UseGuards(RolesGuard)
 	@Mutation((returns) => BoardArticle)
 	public async updateBoardArticleByAdmin(@Args('input') input: BoardArticleUpdate): Promise<BoardArticle> {
-		console.log('Query: updateBoardArticleByAdmin', input);
+		console.log('Query: updateBoardArticleByAdmin');
 		return await this.boardArticleService.updateBoardArticleByAdmin(input);
 	}
 
@@ -100,7 +100,7 @@ export class BoardArticleResolver {
 	@UseGuards(RolesGuard)
 	@Mutation((returns) => BoardArticle)
 	public async removeBoardArticleByAdmin(@Args('articleId') input: string): Promise<BoardArticle> {
-		console.log('Query: removeBoardArticleByAdmin', input);
+		console.log('Query: removeBoardArticleByAdmin');
 		const articleId = shapeIntoMongoObjectId(input);
 		return await this.boardArticleService.removeBoardArticleByAdmin(articleId);
 	}
