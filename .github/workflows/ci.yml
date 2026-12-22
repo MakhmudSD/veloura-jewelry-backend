@@ -22,3 +22,26 @@ jobs:
       - run: npm ci --include=dev --no-audit --no-fund
       - run: npm run build
       - run: npm test -- --runInBand
+      - name: Start isolated test MongoDB replica set
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          docker run -d --name veloura-inventory-ci -p 127.0.0.1:27017:27017 mongo:7.0.16 --replSet rs0 --bind_ip_all
+          for attempt in $(seq 1 30); do
+            if docker exec veloura-inventory-ci mongosh --quiet --eval 'db.adminCommand({ping:1}).ok' 2>/dev/null | grep -qx '1'; then break; fi
+            if [ "$attempt" -eq 30 ]; then exit 1; fi
+            sleep 2
+          done
+          docker exec veloura-inventory-ci mongosh --quiet --eval 'rs.initiate({_id:"rs0",members:[{_id:0,host:"localhost:27017"}]})'
+          for attempt in $(seq 1 30); do
+            if docker exec veloura-inventory-ci mongosh --quiet --eval 'db.hello().isWritablePrimary' 2>/dev/null | grep -qx 'true'; then break; fi
+            if [ "$attempt" -eq 30 ]; then exit 1; fi
+            sleep 2
+          done
+      - name: Verify real isolated MongoDB transactions
+        run: npm test -- --runInBand mongo-order-integration.spec.ts
+        env:
+          VELOURA_TEST_MONGO: mongodb://127.0.0.1:27017/veloura_inventory_ci?replicaSet=rs0&directConnection=true
+      - name: Remove isolated test database container
+        if: always()
+        run: docker rm -f veloura-inventory-ci >/dev/null 2>&1 || true
