@@ -11,7 +11,7 @@ import { assertCatalogPagination, catalogSearchLiteral } from './catalog-search-
 import { StatisticModifier, T } from '../../libs/types/common';
 import { ProductUpdate } from '../../libs/dto/product/product.update';
 import * as moment from 'moment';
-import { lookupAuthMemberLiked, lookupMember, shapeIntoMongoObjectId, toMongoDir } from '../../libs/config';
+import { availableProductOptions, lookupAuthMemberLiked, lookupMember, shapeIntoMongoObjectId, toMongoDir } from '../../libs/config';
 import {
 	ProductInput,
 	ProductsInquiry,
@@ -352,6 +352,9 @@ export class ProductService {
 			match.productTitle = {
 				$regex: new RegExp(catalogSearchLiteral(text), 'i'),
 			};
+		}
+		if (options && (options.length > availableProductOptions.length || options.some(key => !availableProductOptions.includes(key)))) {
+			throw new BadRequestException('Invalid product options');
 		}
 		const ors = options?.map((key) => ({ [key]: true })) || [];
 		if (ors.length > 0) {

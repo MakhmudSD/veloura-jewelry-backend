@@ -113,6 +113,8 @@ describe('bounded public catalog and uploads', () => {
     const service = new ProductService({ aggregate } as any, {} as any, {} as any, {} as any);
     await expect(service.getProducts(null as any, { page: 1, limit: 101, search: {} })).rejects.toBeInstanceOf(BadRequestException);
     expect(aggregate).not.toHaveBeenCalled();
+    await expect(service.getProducts(null as any, { page: 1, limit: 10, search: { options: ['invalid-option'] } })).rejects.toBeInstanceOf(BadRequestException);
+    expect(aggregate).not.toHaveBeenCalled();
     await expect(service.getProducts(null as any, { page: 1, limit: 10, search: { text: 'A.*', colorList: 'Blue', originList: 'Korea' } })).resolves.toEqual({ list: [], metaCounter: [{ total: 0 }] });
     const match = aggregate.mock.calls[0][0][0].$match;
     expect(match.productStatus).toBe(ProductStatus.AVAILABLE);

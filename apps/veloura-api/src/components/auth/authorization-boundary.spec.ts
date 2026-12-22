@@ -11,6 +11,9 @@ import { AddressInfo } from 'net';
 import { Types } from 'mongoose';
 import { AuthService } from './auth.service';
 import { WithoutGuard } from './guards/without.guard';
+import { RolesGuard } from './guards/roles.guard';
+import { Roles } from './decorators/roles.decorator';
+import { AuthMember } from './decorators/authMember.decorator';
 import { MemberType, MemberStatus } from '../../libs/enums/member.enum';
 import { Member } from '../../libs/dto/member/member';
 import { MemberPrivacyResolver } from '../member/member-privacy.resolver';
@@ -46,6 +49,17 @@ class SyntheticPublicResolver {
   @UseGuards(WithoutGuard)
   @Query(() => Member)
   syntheticStore() { return store; }
+
+  @UseGuards(RolesGuard)
+  @Query(() => String)
+  syntheticMissingRoleMetadata() { return 'should never resolve'; }
+
+  @Roles(MemberType.USER, MemberType.STORE)
+  @UseGuards(RolesGuard)
+  @Query(() => String)
+  syntheticCurrentMember(@AuthMember() member: Member) {
+    return `${member._id}:${member.memberNick}:${member.memberType}`;
+  }
 }
 
 describe('Veloura GraphQL and WebSocket authorization boundaries (synthetic, no external DB)', () => {
@@ -128,6 +142,13 @@ describe('Veloura GraphQL and WebSocket authorization boundaries (synthetic, no 
     accounts[ids.admin] = { ...accounts[ids.admin], memberStatus: MemberStatus.BLOCK };
     expect((await gql('{ findAllContacts { _id } }', tokens.admin)).errors[0].extensions.code).toBe('UNAUTHENTICATED');
     expect(contacts.findAll).toHaveBeenCalledTimes(1);
+  });
+
+  it('fails closed when role metadata is absent and preserves the current Member projection used by existing role checks', async () => {
+    const missing = await gql('{ syntheticMissingRoleMetadata }', tokens.a);
+    expect(missing.errors[0].extensions.code).toBe('FORBIDDEN');
+    const current = await gql('{ syntheticCurrentMember }', tokens.a);
+    expect(current.data.syntheticCurrentMember).toBe(ids.a + ':Synthetic member:USER');
   });
 
   it('blocks non-Bearer headers and preserves the unauthenticated contact submission', async () => {

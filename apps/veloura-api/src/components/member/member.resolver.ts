@@ -10,10 +10,10 @@ import { Roles } from '../auth/decorators/roles.decorator';
 import { MemberUpdate } from '../../libs/dto/member/member.update';
 import { ObjectId } from 'mongoose';
 import { WithoutGuard } from '../auth/guards/without.guard';
-import { createWriteStream } from 'fs';
+import { unlink } from 'fs/promises';
 import { GraphQLUpload, FileUpload } from 'graphql-upload';
 import { shapeIntoMongoObjectId } from '../../libs/config';
-import { safeUploadPath, validateUploadTarget } from './member-upload-policy';
+import { safeUploadPath, validateUploadTarget, writeUploadedImage } from './member-upload-policy';
 import { Message } from '../../libs/enums/common.enum';
 import { Member, Members } from '../../libs/dto/member/member';
 
@@ -121,15 +121,7 @@ export class MemberResolver {
 
 		if (!filename) throw new BadRequestException(Message.UPLOAD_FAILED);
 		const url = safeUploadPath(target, mimetype);
-		const stream = createReadStream();
-
-		const result = await new Promise((resolve, reject) => {
-			stream
-				.pipe(createWriteStream(url))
-				.on('finish', async () => resolve(true))
-				.on('error', () => reject(false));
-		});
-		if (!result) throw new BadRequestException(Message.UPLOAD_FAILED);
+		await writeUploadedImage(url, createReadStream);
 		return url;
 	}
 
@@ -144,31 +136,23 @@ export class MemberResolver {
 		if (!Array.isArray(files) || files.length < 1 || files.length > 10) throw new BadRequestException(Message.UPLOAD_FAILED);
 		// Reject invalid directory before opening any streams.
 		validateUploadTarget(target);
-		const uploadedImages: string[] = [];
-
-		const promisedList = files.map(async (img: Promise<FileUpload>, index: number): Promise<void> => {
-			try {
-				const { filename, mimetype, encoding, createReadStream } = await img;
-
-				const url = safeUploadPath(target, mimetype);
-				const stream = createReadStream();
-
-				const result = await new Promise((resolve, reject) => {
-					stream
-						.pipe(createWriteStream(url))
-						.on('finish', () => resolve(true))
-						.on('error', () => reject(false));
-				});
-
-				if (!result) throw new BadRequestException(Message.UPLOAD_FAILED);
-
-				uploadedImages[index] = url;
-			} catch (err) {
-				console.log('Error, file missing!');
-			}
-		});
-
-		await Promise.all(promisedList);
+    const uploadedImages: string[] = [];
+    try {
+      // Validate all paths/format metadata before writing any file. If one
+      // stream fails, do not return a sparse/invalid GraphQL list.
+      const images = await Promise.all(files);
+      const pending = images.map(image => ({
+        url: safeUploadPath(target, image.mimetype),
+        createReadStream: image.createReadStream,
+      }));
+      for (const image of pending) {
+        await writeUploadedImage(image.url, image.createReadStream);
+        uploadedImages.push(image.url);
+      }
+    } catch {
+      await Promise.all(uploadedImages.map(url => unlink(url).catch(() => {})));
+      throw new BadRequestException(Message.UPLOAD_FAILED);
+    }
 		return uploadedImages;
 	}
 }
