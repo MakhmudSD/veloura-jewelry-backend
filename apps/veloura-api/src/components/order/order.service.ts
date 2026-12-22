@@ -1,8 +1,9 @@
-import { BadRequestException, HttpException, Injectable, InternalServerErrorException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, HttpException, HttpStatus, Injectable, InternalServerErrorException, NotFoundException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { ClientSession, Model, ObjectId, Types } from 'mongoose';
 import { validateCart, validateCartAgainstProducts } from './order-integrity';
-import { orderRequestIdentity } from './order-idempotency';
+import { orderAttemptKey, orderRequestIdentity } from './order-idempotency';
+import { OrderAttemptRecord, OrderAttemptResolution, OrderAttemptStatus } from '../../libs/dto/orders/order-attempt';
 import { runOrderTransaction } from './order-transaction';
 import { ProductStatus } from '../../libs/enums/product.enum';
 import { Order } from '../../libs/dto/orders/order';
@@ -24,6 +25,22 @@ const MAX_INT = 2147483647;
 
 @Injectable()
 export class OrderService {
+  private abandonWindow = 0;
+  private abandonCount = 0;
+  private readonly abandonByBuyer = new Map<string,number>();
+
+  private boundAbandonRequests(buyer:string) {
+    // Small, process-local burst guard. No external limiter or persistent
+    // identity storage. Rate rejection leaves the previous attempt unresolved.
+    const now=Math.floor(Date.now()/60000);
+    if(now!==this.abandonWindow){
+      this.abandonWindow=now;this.abandonCount=0;this.abandonByBuyer.clear();
+    }
+    const count=this.abandonByBuyer.get(buyer)??0;
+    if(this.abandonCount>=30 || count>=5) throw new HttpException('Too many order recovery requests; retry later',HttpStatus.TOO_MANY_REQUESTS);
+    this.abandonCount++;this.abandonByBuyer.set(buyer,count+1);
+  }
+
   constructor(
     @InjectModel('Order') private readonly orderModel: Model<StoredOrder>,
     @InjectModel('Product') private readonly productModel: Model<Product>,
@@ -32,6 +49,7 @@ export class OrderService {
     private readonly memberService: MemberService,
     private readonly notificationService: NotificationService,
     private readonly productService: ProductService,
+    @InjectModel('OrderAttempt') private readonly attemptModel: Model<OrderAttemptRecord>,
   ) {}
 
   private validId(id: unknown): Types.ObjectId {
@@ -76,6 +94,12 @@ export class OrderService {
         if (identity) {
           const existing = await this.orderModel.findOne({ _id:identity.id, memberId:buyer }).session(session).exec();
           if (existing) return { order:this.matchingReplay(existing, identity.fingerprint), created:false, items:[] };
+          const attempt = await this.attemptModel.findById(identity.ledgerId).session(session).exec();
+          if (attempt?.status === OrderAttemptStatus.ABANDONED) throw new BadRequestException('Order request was abandoned');
+          if (attempt) throw new InternalServerErrorException('Order creation could not be confirmed');
+          // Both create and explicit abandon insert the same unique ledger id.
+          // The committed marker and order become visible atomically.
+          await this.attemptModel.create([{_id:identity.ledgerId,status:OrderAttemptStatus.COMMITTED}], {session});
         }
         const products = await this.loadProducts(ids, session);
         const { amount, delivery, items } = validateCartAgainstProducts(input, products);
@@ -94,8 +118,10 @@ export class OrderService {
       // scoped committed record once; never issue another create automatically.
       if (identity) {
         try {
-          const existing = await this.orderModel.findOne({_id:identity.id,memberId:buyer}).exec();
+          const existing = await this.orderModel.findOne({_id:identity.id,memberId:buyer}).readConcern('majority').exec();
           if (existing) return this.matchingReplay(existing,identity.fingerprint);
+          const attempt = await this.attemptModel.findById(identity.ledgerId).readConcern('majority').exec();
+          if (attempt?.status === OrderAttemptStatus.ABANDONED) throw new BadRequestException('Order request was abandoned');
         } catch (reconcileError) {
           if (reconcileError instanceof HttpException) throw reconcileError;
         }
@@ -125,6 +151,32 @@ export class OrderService {
       });
     } catch { console.error('Order created; notification delivery failed'); }
     return saved.order;
+  }
+
+  async abandonOrderAttempt(memberId: ObjectId, requestId: string): Promise<OrderAttemptResolution> {
+    const buyer=this.validId(memberId), identity=orderAttemptKey(String(buyer),requestId);
+    this.boundAbandonRequests(String(buyer));
+    try {
+      return await runOrderTransaction(this.orderModel.db,async session=>{
+        const order=await this.orderModel.findOne({_id:identity.id,memberId:buyer}).session(session).exec();
+        if (order) return {status:OrderAttemptStatus.COMMITTED,order};
+        const attempt=await this.attemptModel.findById(identity.ledgerId).session(session).exec();
+        if (attempt?.status===OrderAttemptStatus.ABANDONED) return {status:OrderAttemptStatus.ABANDONED};
+        if (attempt) throw new InternalServerErrorException('Order attempt could not be resolved');
+        await this.attemptModel.create([{_id:identity.ledgerId,status:OrderAttemptStatus.ABANDONED}],{session});
+        return {status:OrderAttemptStatus.ABANDONED};
+      });
+    } catch {
+      // A concurrent winner or lost acknowledgement is resolved only by
+      // a majority-committed order or permanent abandonment, never absence.
+      try {
+        const order=await this.orderModel.findOne({_id:identity.id,memberId:buyer}).readConcern('majority').exec();
+        if(order)return {status:OrderAttemptStatus.COMMITTED,order};
+        const attempt=await this.attemptModel.findById(identity.ledgerId).readConcern('majority').exec();
+        if(attempt?.status===OrderAttemptStatus.ABANDONED)return {status:OrderAttemptStatus.ABANDONED};
+      } catch { /* fail closed */ }
+      throw new InternalServerErrorException('Order attempt could not be resolved; retry the same request');
+    }
   }
 
   async getMyOrders(memberId: ObjectId, inquiry: OrderInquiry): Promise<Order[]> {

@@ -3,13 +3,14 @@ import { InventoryState, OrderStatus } from '../../libs/enums/orders.enum';
 import { ProductStatus } from '../../libs/enums/product.enum';
 import { OrderService } from './order.service';
 import { orderRequestIdentity } from './order-idempotency';
+import { OrderAttemptStatus } from '../../libs/dto/orders/order-attempt';
 
 const BUYER='aaaaaaaaaaaaaaaaaaaaaaaa', OTHER='bbbbbbbbbbbbbbbbbbbbbbbb', ADMIN='cccccccccccccccccccccccc',
   SELLER='dddddddddddddddddddddddd', P1='eeeeeeeeeeeeeeeeeeeeeeee', P2='ffffffffffffffffffffffff';
 const KEY='12ab3456-7890-4abc-8def-0123456789ab', KEY2='12ab3456-7890-4abc-8def-0123456789ac';
 const line=(productId=P1,itemQuantity=2,itemPrice=200000)=>({productId,itemQuantity,itemPrice}) as any;
 type Row=Record<string,any>;
-type State={orders:Row[];items:Row[];products:Row[]};
+type State={attempts:Row[];orders:Row[];items:Row[];products:Row[]};
 function equal(a:any,b:any) { return a==null || b==null ? a==null && b==null : String(a)===String(b); }
 function match(row:Row,filter:Row):boolean {
   return Object.entries(filter).every(([key,value])=>{
@@ -27,7 +28,7 @@ function match(row:Row,filter:Row):boolean {
 // This deliberately uses no MongoDB or network. Every write API asserts use
 // of the session for multi-document operations.
 class Fixture {
-  state:State={orders:[],items:[],products:[
+  state:State={attempts:[],orders:[],items:[],products:[
     {_id:P1,productStatus:ProductStatus.AVAILABLE,productPrice:200000,productStock:3,productTitle:'Synthetic one',productImages:[],memberId:SELLER},
     {_id:P2,productStatus:ProductStatus.AVAILABLE,productPrice:200000,productStock:3,productTitle:'Synthetic two',productImages:[],memberId:SELLER},
   ]};
@@ -63,7 +64,7 @@ class Fixture {
   query<T>(get:(session:any,limit:number,skip:number)=>T,initial?:any) {
     let session=initial,limit=Infinity,skip=0;
     const self={
-      session(s:any){session=s;return self;},populate(){return self;},lean(){return self;},sort(){return self;},
+      session(s:any){session=s;return self;},readConcern(){return self;},populate(){return self;},lean(){return self;},sort(){return self;},
       limit(l:number){limit=l;return self;},skip(s:number){skip=s;return self;},
       async exec(){return get(session,limit,skip);},
     };
@@ -89,6 +90,17 @@ class Fixture {
     },opts.session),
     aggregate:jest.fn().mockReturnValue({exec:async()=>[]}),
   };
+  attempts={
+    findById:(id:any)=>this.query(s=>this.data(s).attempts.find(row=>equal(row._id,id))??null),
+    create:async(docs:Row[],opts:Row)=>{
+      const s=opts.session;this.write(s,true);
+      for(const doc of docs){
+        if(this.data(s).attempts.some(row=>row._id===doc._id))throw new Error('duplicate key');
+        this.data(s).attempts.push({...doc});
+      }
+      return docs;
+    },
+  };
   products={
     find:(q:Row)=>this.query(s=>this.data(s).products.filter(r=>match(r,q))),
     updateOne:(q:Row,update:Row,opts:Row)=>this.query(s=>{
@@ -111,7 +123,7 @@ class Fixture {
     findById:()=>({select:()=>({lean:async()=>({memberNick:'Synthetic buyer'})})}),
     find:()=>({lean:async()=>[{_id:SELLER}]}),
   };
-  service=new OrderService(this.orders as any,this.products as any,this.items as any,this.members as any,this.points as any,this.notifications as any,{} as any);
+  service=new OrderService(this.orders as any,this.products as any,this.items as any,this.members as any,this.points as any,this.notifications as any,{} as any,this.attempts as any);
   stock(id=P1){return this.state.products.find(p=>p._id===id)!.productStock;}
   order(id:string){return this.state.orders.find(o=>o._id===id)!;}
   async create(input=[line()],key?:string,buyer=BUYER){return this.service.createOrder(buyer as any,input,key);}
@@ -161,6 +173,44 @@ describe('unpaid order transactional integrity and idempotency',()=>{
     const order=await f.create([line()],KEY);
     expect((await f.create([line()],KEY))._id).toBe(order._id);expect(f.state.orders).toHaveLength(1);
     expect(f.notifications.notify).not.toHaveBeenCalled(); // safe, at-most-once after confirmed commit
+  });
+  it('explicitly abandons an unresolved attempt without an order, blocks delayed retries, and isolates buyers',async()=>{
+    const f=new Fixture();
+    expect(await f.service.abandonOrderAttempt(BUYER as any,KEY)).toEqual({status:OrderAttemptStatus.ABANDONED});
+    await expect(f.create([line()],KEY)).rejects.toBeInstanceOf(BadRequestException);
+    expect(await f.service.abandonOrderAttempt(BUYER as any,KEY)).toEqual({status:OrderAttemptStatus.ABANDONED});
+    expect(f.state.orders).toHaveLength(0); expect(f.state.items).toHaveLength(0);
+    expect(f.state.attempts).toHaveLength(1);
+    const other=await f.create([line()],KEY,OTHER);
+    expect((await f.service.abandonOrderAttempt(OTHER as any,KEY)).order?._id).toBe(other._id);
+  });
+  it('bounds abandonment attempts before any additional transaction work',async()=>{
+    const f=new Fixture();
+    for(let i=0;i<5;i++)await f.service.abandonOrderAttempt(BUYER as any,KEY);
+    const starts=f.starts;
+    await expect(f.service.abandonOrderAttempt(BUYER as any,KEY2)).rejects.toMatchObject({status:429});
+    expect(f.starts).toBe(starts);expect(f.state.attempts).toHaveLength(1);
+    expect(await f.service.abandonOrderAttempt(OTHER as any,KEY2)).toEqual({status:OrderAttemptStatus.ABANDONED});
+  });
+  it('returns an existing committed order, including legacy keyed orders without a ledger',async()=>{
+    const f=new Fixture(),order=await f.create([line()],KEY);
+    f.state.attempts=[];
+    expect(await f.service.abandonOrderAttempt(BUYER as any,KEY)).toMatchObject({status:OrderAttemptStatus.COMMITTED,order:{_id:order._id}});
+    expect(f.state.orders).toHaveLength(1);expect(f.state.attempts).toHaveLength(0);
+  });
+  it('reconciles lost acknowledgement on abandonment and refuses unknown nontransactional outcome',async()=>{
+    const f=new Fixture();f.loseCommitAck=true;
+    expect(await f.service.abandonOrderAttempt(BUYER as any,KEY)).toEqual({status:OrderAttemptStatus.ABANDONED});
+    f.unsupported=true;
+    await expect(f.service.abandonOrderAttempt(BUYER as any,KEY2)).rejects.toBeInstanceOf(InternalServerErrorException);
+    expect(f.state.attempts).toHaveLength(1);
+  });
+  it('permits explicit durable abandonment after a rolled-back keyed creation',async()=>{
+    const f=new Fixture();f.failItemWrite=true;
+    await expect(f.create([line()],KEY)).rejects.toBeInstanceOf(InternalServerErrorException);
+    expect(f.state.orders).toHaveLength(0);expect(f.state.attempts).toHaveLength(0);
+    expect(await f.service.abandonOrderAttempt(BUYER as any,KEY)).toEqual({status:OrderAttemptStatus.ABANDONED});
+    f.failItemWrite=false;await expect(f.create([line()],KEY)).rejects.toBeInstanceOf(BadRequestException);
   });
   it('keeps owner history scoped, uses snapshot-first display and bounds admin list/detail',async()=>{
     const f=new Fixture(),order=await f.create();

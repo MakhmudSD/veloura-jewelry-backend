@@ -73,7 +73,7 @@ describe('Veloura GraphQL and WebSocket authorization boundaries (synthetic, no 
   const findOne = jest.fn();
   const contacts = { findAll: jest.fn(), create: jest.fn() };
   const orderService = {
-    createOrder:jest.fn(),getMyOrders:jest.fn(),updateOrder:jest.fn(),
+    createOrder:jest.fn(),abandonOrderAttempt:jest.fn(),getMyOrders:jest.fn(),updateOrder:jest.fn(),
     getOrderByAdmin:jest.fn(),getOrdersByAdmin:jest.fn(),processOrderByAdmin:jest.fn(),finishOrderByAdmin:jest.fn(),cancelOrderByAdmin:jest.fn(),
   };
   const aggregate = jest.fn();
@@ -187,6 +187,19 @@ describe('Veloura GraphQL and WebSocket authorization boundaries (synthetic, no 
     expect(orderService.createOrder).toHaveBeenCalledTimes(2);
   });
 
+  it('permits explicit recovery only for an authenticated USER and returns the typed resolution',async()=>{
+    const key='12ab3456-7890-4abc-8def-0123456789ab';
+    const mutation='mutation { abandonOrderAttempt(requestId:"'+key+'") { status order { _id orderTotal } } }';
+    for(const token of [tokens.store,tokens.admin])expect((await gql(mutation,token)).errors[0].extensions.code).toBe('FORBIDDEN');
+    expect((await gql(mutation)).errors[0].extensions.code).toBe('UNAUTHENTICATED');
+    expect(orderService.abandonOrderAttempt).not.toHaveBeenCalled();
+    orderService.abandonOrderAttempt.mockResolvedValueOnce({status:'ABANDONED'});
+    expect((await gql(mutation,tokens.a)).data.abandonOrderAttempt).toEqual({status:'ABANDONED',order:null});
+    expect(String(orderService.abandonOrderAttempt.mock.calls[0][0])).toBe(ids.a);
+    expect(orderService.abandonOrderAttempt.mock.calls[0][1]).toBe(key);
+    orderService.abandonOrderAttempt.mockResolvedValueOnce({status:'COMMITTED',order:{_id:ids.note,orderTotal:430000}});
+    expect((await gql(mutation,tokens.a)).data.abandonOrderAttempt).toEqual({status:'COMMITTED',order:{_id:ids.note,orderTotal:430000}});
+  });
   it('denies buyer/store access to all admin fulfillment actions before services and passes current admin identity', async () => {
     for(const name of ['processOrderByAdmin','finishOrderByAdmin','cancelOrderByAdmin'] as const) {
       const mutation='mutation { '+name+'(orderId:"'+ids.note+'") { _id } }';

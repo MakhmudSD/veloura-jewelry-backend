@@ -2,6 +2,7 @@ import { Resolver, Query, Mutation, Args } from '@nestjs/graphql';
 import { OrderService } from './order.service';
 import { UseGuards } from '@nestjs/common';
 import { Order } from '../../libs/dto/orders/order';
+import { OrderAttemptResolution } from '../../libs/dto/orders/order-attempt';
 import { AuthMember } from '../auth/decorators/authMember.decorator';
 import { ObjectId } from 'mongoose';
 import { OrderUpdateInput } from '../../libs/dto/orders/order.update.';
@@ -24,6 +25,14 @@ export class OrderResolver {
 	): Promise<Order> {
 		return this.orderService.createOrder(memberId, input, requestId);
 	}
+
+    @Mutation(() => OrderAttemptResolution)
+    @Roles(MemberType.USER)
+    @UseGuards(RolesGuard)
+    abandonOrderAttempt(@Args('requestId', {type:()=>String}) requestId: string,
+      @AuthMember('_id') memberId: ObjectId): Promise<OrderAttemptResolution> {
+      return this.orderService.abandonOrderAttempt(memberId, requestId);
+    }
 
 	@Query(() => [Order])
 	@Roles(MemberType.USER)

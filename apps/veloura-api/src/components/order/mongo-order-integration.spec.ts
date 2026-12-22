@@ -6,6 +6,8 @@ import { ProductService } from '../product/product.service';
 import { InventoryState, OrderStatus } from '../../libs/enums/orders.enum';
 import { ProductStatus } from '../../libs/enums/product.enum';
 import OrderSchema from '../../schemas/Order.model';
+import OrderAttemptSchema from '../../schemas/OrderAttempt.model';
+import { OrderAttemptStatus } from '../../libs/dto/orders/order-attempt';
 import OrderItemSchema from '../../schemas/OrderItem.model';
 import ProductSchema from '../../schemas/Product.model';
 import MemberSchema from '../../schemas/Member.model';
@@ -20,7 +22,7 @@ const key='12ab3456-7890-4abc-8def-0123456789ab';
 const key2='12ab3456-7890-4abc-8def-0123456789ac';
 
 suite('actual isolated MongoDB replica-set order transactions',()=>{
-  let connection:Connection, orders:Model<any>, items:Model<any>, products:Model<any>, members:Model<any>, service:OrderService;
+  let connection:Connection, orders:Model<any>, attempts:Model<any>, items:Model<any>, products:Model<any>, members:Model<any>, service:OrderService;
   const buyer=new Types.ObjectId(),other=new Types.ObjectId(),admin=new Types.ObjectId(),seller=new Types.ObjectId(),p1=new Types.ObjectId(),p2=new Types.ObjectId();
   const notifications={notify:jest.fn().mockResolvedValue({})};
   const points={addUserPoint:jest.fn()};
@@ -34,16 +36,16 @@ suite('actual isolated MongoDB replica-set order transactions',()=>{
     connection=await mongoose.createConnection(LOOPBACK_URI,{
       dbName,serverSelectionTimeoutMS:5000,autoIndex:false,autoCreate:false,
     }).asPromise();
-    orders=connection.model('Order',OrderSchema);items=connection.model('OrderItem',OrderItemSchema);
+    orders=connection.model('Order',OrderSchema);attempts=connection.model('OrderAttempt',OrderAttemptSchema);items=connection.model('OrderItem',OrderItemSchema);
     products=connection.model('Product',ProductSchema);members=connection.model('Member',MemberSchema);
     // Transaction writes use existing collections, as in the deployed app.
-    await Promise.all([orders,items,products,members].map(model=>model.createCollection()));
-    service=new OrderService(orders,products,items,members,points as any,notifications as any,{} as any);
+    await Promise.all([orders,attempts,items,products,members].map(model=>model.createCollection()));
+    service=new OrderService(orders,products,items,members,points as any,notifications as any,{} as any,attempts);
   },15000);
 
   beforeEach(async()=>{
     // Only synthetic documents in this run's freshly generated DB.
-    await Promise.all([orders,items,products,members].map(model=>model.deleteMany({})));
+    await Promise.all([orders,attempts,items,products,members].map(model=>model.deleteMany({})));
     await members.collection.insertMany([
       {_id:buyer,memberNick:'Synthetic buyer'}, {_id:other,memberNick:'Synthetic other'},
       {_id:admin,memberNick:'Synthetic admin'}, {_id:seller,memberNick:'Synthetic seller'},
@@ -53,6 +55,7 @@ suite('actual isolated MongoDB replica-set order transactions',()=>{
       productTitle:'Synthetic original',productImages:['synthetic.png'],memberId:seller,
     })));
     notifications.notify.mockClear();
+    service=new OrderService(orders,products,items,members,points as any,notifications as any,{} as any,attempts);
   });
 
   afterAll(async()=>{
@@ -73,6 +76,86 @@ suite('actual isolated MongoDB replica-set order transactions',()=>{
     await expect(create([line(p1,1)],key)).rejects.toBeInstanceOf(BadRequestException);
     expect(notifications.notify.mock.calls.length).toBeLessThanOrEqual(2);
   },15000);
+
+  it('arbitrates simultaneous same-key create vs abandon, with no duplicate or new order after abandonment',async()=>{
+    const results=await Promise.allSettled([create([line()],key),service.abandonOrderAttempt(buyer as any,key)]);
+    const resolution=await service.abandonOrderAttempt(buyer as any,key);
+    expect(await attempts.countDocuments()).toBe(1);
+    if(resolution.status===OrderAttemptStatus.ABANDONED){
+      expect(await orders.countDocuments()).toBe(0);expect(await items.countDocuments()).toBe(0);
+      expect(results[0].status).toBe('rejected');
+      await expect(create([line()],key)).rejects.toBeInstanceOf(BadRequestException);
+    } else {
+      expect(await orders.countDocuments()).toBe(1);expect(await items.countDocuments()).toBe(1);
+      expect(String((await create([line()],key))._id)).toBe(String(resolution.order?._id));
+    }
+    expect(await stock()).toBe(3);
+  },20000);
+
+  it('abandon wins while a delayed create is outstanding, including replay and account isolation',async()=>{
+    // Pause the old create immediately before its first ledger write, while it
+    // has a transaction snapshot but no durable claim. Let abandon commit first.
+    let resume!:()=>void, entered!:()=>void;
+    const paused=new Promise<void>(resolve=>{entered=resolve;});
+    const gate=new Promise<void>(resolve=>{resume=resolve;});
+    const real=attempts.create.bind(attempts);
+    const spy=jest.spyOn(attempts,'create').mockImplementation((async(docs:any,options:any)=>{
+      if(docs[0].status===OrderAttemptStatus.COMMITTED){entered();await gate;}
+      return real(docs,options);
+    }) as any);
+    const old=create([line()],key).then(()=>false,()=>true);
+    try{
+      await paused;
+      expect(await service.abandonOrderAttempt(buyer as any,key)).toEqual({status:OrderAttemptStatus.ABANDONED});
+    } finally{resume();spy.mockRestore();}
+    expect(await old).toBe(true);
+    expect(await orders.countDocuments()).toBe(0);
+    expect(await items.countDocuments()).toBe(0);
+    const otherOrder=await create([line()],key,other);
+    expect((await service.abandonOrderAttempt(other as any,key)).order?._id.toString()).toBe(String(otherOrder._id));
+  },20000);
+
+  it('creation wins while a delayed abandon is outstanding, and reconciliation returns the actual committed order',async()=>{
+    let resume!:()=>void,entered!:()=>void;
+    const paused=new Promise<void>(resolve=>{entered=resolve;});
+    const gate=new Promise<void>(resolve=>{resume=resolve;});
+    const real=attempts.create.bind(attempts);
+    const spy=jest.spyOn(attempts,'create').mockImplementation((async(docs:any,options:any)=>{
+      if(docs[0].status===OrderAttemptStatus.ABANDONED){entered();await gate;}
+      return real(docs,options);
+    }) as any);
+    const old=service.abandonOrderAttempt(buyer as any,key).catch(()=>null);
+    let order;
+    try{await paused;order=await create([line()],key);}
+    finally{resume();spy.mockRestore();}
+    const first=await old;
+    // A transient unresolved result can be retried explicitly, but never
+    // presents ABANDONED. The majority committed order wins permanently.
+    if(first)expect(first.status).toBe(OrderAttemptStatus.COMMITTED);
+    expect((await service.abandonOrderAttempt(buyer as any,key)).order?._id.toString()).toBe(String(order!._id));
+    expect(await orders.countDocuments()).toBe(1);expect(await items.countDocuments()).toBe(1);
+    expect(await attempts.countDocuments()).toBe(1);
+  },20000);
+
+  it('creation wins first and existing legacy committed keyed order cannot be abandoned',async()=>{
+    const order=await create([line()],key);
+    expect((await service.abandonOrderAttempt(buyer as any,key)).order?._id.toString()).toBe(String(order._id));
+    // Synthetic legacy marker absence, never production.
+    await attempts.deleteMany({});
+    expect((await service.abandonOrderAttempt(buyer as any,key)).order?._id.toString()).toBe(String(order._id));
+    expect(await orders.countDocuments()).toBe(1);
+    expect(await attempts.countDocuments()).toBe(0);
+  });
+
+  it('rolls back ledger claim with the actual transaction and safely abandons after failed create',async()=>{
+    const spy=jest.spyOn(items,'insertMany').mockRejectedValueOnce(new Error('synthetic line failure'));
+    try{await expect(create([line()],key)).rejects.toBeInstanceOf(InternalServerErrorException);}
+    finally{spy.mockRestore();}
+    expect(await attempts.countDocuments()).toBe(0);
+    expect(await orders.countDocuments()).toBe(0);
+    expect(await service.abandonOrderAttempt(buyer as any,key)).toEqual({status:OrderAttemptStatus.ABANDONED});
+    await expect(create([line()],key)).rejects.toBeInstanceOf(BadRequestException);
+  });
 
   it('aborts the real order insert if the line write fails',async()=>{
     const spy=jest.spyOn(items,'insertMany').mockRejectedValueOnce(new Error('synthetic line failure'));
