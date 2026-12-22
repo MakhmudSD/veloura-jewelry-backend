@@ -1,3 +1,4 @@
+import { assertCatalogPagination } from '../product/catalog-search-policy';
 import { Injectable } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { View } from '../../libs/dto/views/view';
@@ -53,6 +54,7 @@ export class ViewService {
 
 	// getVisitedProducts
 	public async getVisitedProducts(memberId: ObjectId, input: OrdinaryInquiry): Promise<Products> {
+    assertCatalogPagination(input);
 		const { page, limit } = input;
 		const match: T = { viewGroup: ViewGroup.PRODUCT, memberId: memberId };
 

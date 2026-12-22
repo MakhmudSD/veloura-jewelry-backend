@@ -6,12 +6,13 @@ import * as path from 'path';
 import { ValidationPipe } from '@nestjs/common';
 import { LoggingInterceptor } from './libs/interceptor/Logging.interceptor';
 import { WsAdapter } from '@nestjs/platform-ws';
+import { createOriginPolicy, graphqlRequestGate } from './libs/api-origin-policy';
 
 async function bootstrap() {
 	const app = await NestFactory.create(AppModule);
 	app.useGlobalPipes(new ValidationPipe());
 	app.useGlobalInterceptors(new LoggingInterceptor());
-	app.enableCors({ origin: '*', credentials: true });
+
 	// Frontend concatenates API_URL + '/' + imagePath, and imagePath already starts
 	// with '/', producing collapsed slashes (e.g. //img/products/x) that Express's
 	// static/route matching treats as a different, unmatched path. Normalize before routing.
@@ -20,7 +21,13 @@ async function bootstrap() {
 		req.url = pathname.replace(/\/{2,}/g, '/') + (query ? `?${query}` : '');
 		next();
 	});
-	app.use(graphqlUploadExpress({ maxFileSize: 15000000, maxFiles: 10 }));
+	const allowsOrigin = createOriginPolicy(process.env);
+	app.use(graphqlRequestGate(allowsOrigin));
+	app.enableCors({
+		origin: (origin, callback) => callback(null, allowsOrigin(origin)),
+		credentials: false,
+	});
+	app.use('/graphql', graphqlUploadExpress({ maxFileSize: 15000000, maxFiles: 10, maxFieldSize: 65536 }));
 	// Seed data references images as /img/products/<file>, but the files live in ./uploads.
 	// Serve both paths from the same absolute directory so it resolves regardless of CWD.
 	const uploadsDir = path.join(process.cwd(), 'uploads');
