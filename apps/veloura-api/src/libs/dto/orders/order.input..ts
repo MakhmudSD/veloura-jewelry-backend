@@ -67,3 +67,17 @@ export class OrderInquiry {
 	@Field(() => OrderStatus)
 	orderStatus: OrderStatus;
 }
+
+
+@InputType()
+export class AdminOrderInquiry {
+  @Field(() => Int)
+  @Min(1)
+  page: number;
+  @Field(() => Int)
+  @Min(1)
+  limit: number;
+  @Field(() => OrderStatus, { nullable: true })
+  @IsOptional()
+  orderStatus?: OrderStatus;
+}

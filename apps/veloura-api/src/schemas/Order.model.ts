@@ -1,5 +1,5 @@
 import mongoose, { Schema } from 'mongoose';
-import { OrderStatus } from '../libs/enums/orders.enum';
+import { InventoryState, OrderStatus } from '../libs/enums/orders.enum';
 
 const OrderSchema = new Schema(
 	{
@@ -21,6 +21,16 @@ const OrderSchema = new Schema(
 			default: OrderStatus.PAUSE,
 			trim: true,
 		},
+
+    // New lifecycle markers are internal. Missing state means legacy/no reservation.
+    inventoryState: { type: String, enum: Object.values(InventoryState), default: InventoryState.NONE },
+    requestFingerprint: { type: String },
+    processedBy: { type: Schema.Types.ObjectId, ref: 'Member' },
+    processedAt: { type: Date },
+    completedBy: { type: Schema.Types.ObjectId, ref: 'Member' },
+    completedAt: { type: Date },
+    cancelledBy: { type: Schema.Types.ObjectId, ref: 'Member' },
+    cancelledAt: { type: Date },
 
 		memberId: {
 			type: Schema.Types.ObjectId,

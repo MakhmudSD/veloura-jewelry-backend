@@ -1,5 +1,5 @@
 import { ObjectType, Field, Int } from '@nestjs/graphql';
-import { OrderStatus } from '../../enums/orders.enum';
+import { InventoryState, OrderStatus } from '../../enums/orders.enum';
 import { Product } from '../product/product';
 import { OrderItem } from './order.input.';
 
@@ -16,6 +16,9 @@ export class Order {
 
 	@Field(() => OrderStatus)
 	orderStatus: OrderStatus;
+
+	@Field(() => InventoryState, { nullable:true })
+	inventoryState?: InventoryState;
 
 	@Field(() => [OrderItem], { nullable: true })
 	orderItems?: OrderItem[]; // this fixes the CannotDetermineOutputTypeError

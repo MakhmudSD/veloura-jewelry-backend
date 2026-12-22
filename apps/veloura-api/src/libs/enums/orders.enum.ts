@@ -11,4 +11,14 @@ export enum OrderStatus {
 
 registerEnumType(OrderStatus, {
   name: 'OrderStatus',
-}); 
+});
+
+// Read-only reservation state; no order input accepts this marker.
+export enum InventoryState {
+  NONE = 'NONE',
+  RESERVED = 'RESERVED',
+  CONSUMED = 'CONSUMED',
+  RELEASED = 'RELEASED',
+}
+
+registerEnumType(InventoryState, { name: 'InventoryState' });

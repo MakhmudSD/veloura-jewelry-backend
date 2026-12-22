@@ -12,3 +12,11 @@ export function catalogSearchLiteral(value: string): string {
   if (typeof value !== 'string' || value.length > 100) throw new BadRequestException('Search is too long');
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
+
+
+// Stock is an available-to-reserve quantity; reserved units are excluded.
+export function assertAvailableStock(value:unknown) {
+  if(typeof value!=='number'||!Number.isSafeInteger(value)||value<0||value>2147483647) {
+    throw new BadRequestException('Available stock must be a nonnegative integer');
+  }
+}
