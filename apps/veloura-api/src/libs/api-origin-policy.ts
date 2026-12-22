@@ -41,10 +41,10 @@ function deny(res: Parameters<RequestHandler>[1], status: number, code: string, 
 
 // CORS headers alone do not stop an untrusted website's simple POST from
 // reaching a resolver. Enforce the browser origin before GraphQL upload/body
-// parsing, retaining bearer-only and nonbrowser support.
+// parsing, retaining bearer-only and nonbrowser support. Mount on Express's
+// same /graphql prefix as the upload handler so route case/path matching agrees.
 export function graphqlRequestGate(allowsOrigin: (origin: unknown) => boolean): RequestHandler {
   return (req, res, next) => {
-    if (!/^\/graphql\/?$/.test(req.path)) return next();
     if (!allowsOrigin(req.headers.origin)) return deny(res, 403, 'FORBIDDEN', 'Origin is not allowed');
     if (Buffer.byteLength(req.originalUrl ?? req.url) > MAX_GRAPHQL_URL_BYTES) {
       return deny(res, 414, 'BAD_REQUEST', 'Request URL is too long');

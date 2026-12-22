@@ -38,7 +38,7 @@ describe('browser origins and transport limits', () => {
   it('rejects a cross-origin mutation before the downstream handler but preserves trusted multipart and no-Origin calls', async () => {
     const app = express();
     const invoked = jest.fn();
-    app.use(graphqlRequestGate(allowed));
+    app.use('/graphql',graphqlRequestGate(allowed));
     app.post('/graphql', (_req,res) => { invoked(); res.sendStatus(200); });
     await request(app).post('/graphql').set('Origin', 'https://evil.example').set('Content-Type','multipart/form-data; boundary=x').send('--x--').expect(403);
     expect(invoked).not.toHaveBeenCalled();
@@ -46,6 +46,18 @@ describe('browser origins and transport limits', () => {
     await request(app).post('/graphql').send({ query: '{ count }' }).expect(200);
     await request(app).post('/graphql').set('Origin', production).set('Content-Type','application/json').send('x'.repeat(129*1024)).expect(413);
     expect(invoked).toHaveBeenCalledTimes(2);
+    // Express route matching is case-insensitive/non-strict by default.
+    for(const pathname of ['/GraphQL','/graphql/','/GraphQL/']){
+      await request(app).post(pathname).set('Origin',production).send({query:'{ count }'}).expect(200);
+      await request(app).post(pathname).set('Origin','https://evil.example').send({query:'{ count }'}).expect(403);
+    }
+    for(const pathname of ['/gr%61phql','/%67raphql','/graphql%2F']){
+      const trusted=await request(app).post(pathname).set('Origin',production).send({query:'{ count }'});
+      expect([200,404]).toContain(trusted.status);
+      const untrusted=await request(app).post(pathname).set('Origin','https://evil.example').send({query:'{ count }'});
+      expect(untrusted.status).toBe(trusted.status===200?403:404);
+    }
+
   });
 });
 

@@ -254,6 +254,17 @@ describe('Veloura GraphQL and WebSocket authorization boundaries (synthetic, no 
     expect(error.message).toContain('403');
   });
 
+  it.each(['/WS','/ws/','/w%73'])('does not route a differently encoded/cased WebSocket path %s', async path => {
+    const socket=new WebSocket(base+path,{origin:'http://localhost:3000'});
+    sockets.push(socket);
+    const error=await new Promise<Error>((resolve,reject)=>{
+      socket.once('error',resolve);
+      socket.once('open',()=>reject(new Error('Unexpected WebSocket upgrade')));
+    });
+    expect(typeof error.message).toBe('string');
+    expect(socket.readyState).not.toBe(WebSocket.OPEN);
+  });
+
   it('fails closed for URL-only authentication and invalid JWTs', async () => {
     const urlOnly = await open('/ws?userId='+ids.a+'&token='+tokens.a);
     const close1 = nextClose(urlOnly);

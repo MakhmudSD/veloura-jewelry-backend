@@ -22,7 +22,7 @@ async function bootstrap() {
 		next();
 	});
 	const allowsOrigin = createOriginPolicy(process.env);
-	app.use(graphqlRequestGate(allowsOrigin));
+	app.use('/graphql', graphqlRequestGate(allowsOrigin));
 	app.enableCors({
 		origin: (origin, callback) => callback(null, allowsOrigin(origin)),
 		credentials: false,
