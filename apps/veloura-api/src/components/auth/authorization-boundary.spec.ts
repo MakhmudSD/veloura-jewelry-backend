@@ -16,6 +16,10 @@ import { Roles } from './decorators/roles.decorator';
 import { AuthMember } from './decorators/authMember.decorator';
 import { MemberType, MemberStatus } from '../../libs/enums/member.enum';
 import { Member } from '../../libs/dto/member/member';
+import { MemberService } from '../member/member.service';
+import { MemberResolver } from '../member/member.resolver';
+import { ProductService } from '../product/product.service';
+import { ProductResolver } from '../product/product.resolver';
 import { MemberPrivacyResolver } from '../member/member-privacy.resolver';
 import { ContactResolver } from '../contact/contact.resolver';
 import { ContactService } from '../contact/contact.service';
@@ -72,6 +76,8 @@ describe('Veloura GraphQL and WebSocket authorization boundaries (synthetic, no 
   let accounts: Record<string, ReturnType<typeof member>>;
   const findOne = jest.fn();
   const contacts = { findAll: jest.fn(), create: jest.fn() };
+  const members = { getMember: jest.fn(), getStores: jest.fn(), getAllMembersByAdmin: jest.fn() };
+  const products = { getProduct: jest.fn(), getProducts: jest.fn() };
   const orderService = {
     createOrder:jest.fn(),abandonOrderAttempt:jest.fn(),getMyOrders:jest.fn(),updateOrder:jest.fn(),
     getOrderByAdmin:jest.fn(),getOrdersByAdmin:jest.fn(),processOrderByAdmin:jest.fn(),finishOrderByAdmin:jest.fn(),cancelOrderByAdmin:jest.fn(),
@@ -95,7 +101,9 @@ describe('Veloura GraphQL and WebSocket authorization boundaries (synthetic, no 
       imports: [GraphQLModule.forRoot({ driver: ApolloDriver, autoSchemaFile: true, formatError: formatGraphqlError, allowBatchedHttpRequests:false, parseOptions:{maxTokens:GRAPHQL_BUDGET.parsedTokens}, validationRules:[graphqlRequestBudget] })],
       providers: [
         AuthService, ContactResolver, NotificationResolver, NotificationService, NotificationGateway,
-        SocketGateway, MemberPrivacyResolver, SyntheticPublicResolver, OrderResolver,
+        SocketGateway, MemberPrivacyResolver, SyntheticPublicResolver, OrderResolver, MemberResolver, ProductResolver,
+        { provide: MemberService, useValue: members },
+        { provide: ProductService, useValue: products },
         { provide: OrderService,useValue:orderService },
         { provide: JwtService, useValue: jwt },
         { provide: getModelToken('Member'), useValue: { findOne } },
@@ -118,6 +126,11 @@ describe('Veloura GraphQL and WebSocket authorization boundaries (synthetic, no 
         return found?.memberStatus === memberStatus ? found : null;
       } }) }),
     }));
+    members.getMember.mockReset().mockImplementation(async (_viewer, target) => accounts[String(target)]);
+    members.getStores.mockReset().mockResolvedValue({ list: [store], metaCounter: [{ total: 1 }] });
+    members.getAllMembersByAdmin.mockReset().mockResolvedValue({ list: [shopper, store], metaCounter: [{ total: 2 }] });
+    products.getProduct.mockReset().mockResolvedValue({ _id: ids.note, memberData: store });
+    products.getProducts.mockReset().mockResolvedValue({ list: [{ _id: ids.note, memberData: store }], metaCounter: [{ total: 1 }] });
     contacts.findAll.mockReset().mockResolvedValue([]);
     for(const mock of Object.values(orderService))mock.mockReset().mockResolvedValue({_id:ids.note});
     orderService.getOrdersByAdmin.mockResolvedValue([]);
@@ -257,15 +270,44 @@ describe('Veloura GraphQL and WebSocket authorization boundaries (synthetic, no 
     expect((await gql(del, tokens.a)).data.deleteNotificationById.success).toBe(true);
   });
 
-  it('redacts non-store contact details from outsiders, preserves storefront and owner/admin contracts', async () => {
-    const query = '{ syntheticShopper { memberPhone memberAddress } syntheticStore { memberPhone memberAddress } }';
-    const anonymous = (await gql(query)).data;
-    expect(anonymous.syntheticShopper).toEqual({ memberPhone: '', memberAddress: null });
-    expect(anonymous.syntheticStore).toEqual({ memberPhone: 'SYNTHETIC-CONTACT', memberAddress: 'SYNTHETIC-ADDRESS' });
-    expect((await gql(query, tokens.b)).data.syntheticShopper.memberPhone).toBe('');
-    expect((await gql(query, tokens.a)).data.syntheticShopper.memberPhone).toBe('SYNTHETIC-CONTACT');
-    expect((await gql(query, tokens.admin)).data.syntheticShopper.memberAddress).toBe('SYNTHETIC-ADDRESS');
-    expect((await gql(query, tokens.expired)).data.syntheticShopper.memberPhone).toBe('');
+  it('redacts contacts at the actual public store lookup, list and nested product fields, preserving schema and owner/admin access', async () => {
+    const selection = '_id memberNick memberPhone memberAddress';
+    const query = '{ getMember(memberId:"'+ids.store+'") { '+selection+' } '
+      + 'getStores(input:{page:1,limit:10,search:{}}) { list { '+selection+' } } '
+      + 'getProduct(productId:"'+ids.note+'") { memberData { '+selection+' } } '
+      + 'getProducts(input:{page:1,limit:10,search:{}}) { list { memberData { '+selection+' } } } }';
+    const expected = (canRead: boolean) => ({
+      _id: ids.store, memberNick: 'Synthetic member',
+      memberPhone: canRead ? 'SYNTHETIC-CONTACT' : '',
+      memberAddress: canRead ? 'SYNTHETIC-ADDRESS' : null,
+    });
+    for (const token of [undefined, tokens.a, tokens.b, tokens.expired, tokens.incomplete, 'invalid', tokens.store, tokens.admin]) {
+      const result = await gql(query, token);
+      expect(result.errors).toBeUndefined();
+      const target = expected(token === tokens.store || token === tokens.admin);
+      expect(result.data.getMember).toEqual(target);
+      expect(result.data.getStores.list).toEqual([target]);
+      expect(result.data.getProduct.memberData).toEqual(target);
+      expect(result.data.getProducts.list).toEqual([{ memberData: target }]);
+    }
+    accounts[ids.admin] = { ...accounts[ids.admin], memberStatus: MemberStatus.BLOCK };
+    expect((await gql(query, tokens.admin)).data.getMember).toEqual(expected(false));
+    expect(store.memberPhone).toBe('SYNTHETIC-CONTACT');
+    expect(store.memberAddress).toBe('SYNTHETIC-ADDRESS');
+  });
+
+  it('protects shopper contacts and preserves the authorized admin member list', async () => {
+    const query = '{ getMember(memberId:"'+ids.a+'") { memberPhone memberAddress } }';
+    const privateContact = { memberPhone: '', memberAddress: null };
+    const ownContact = { memberPhone: 'SYNTHETIC-CONTACT', memberAddress: 'SYNTHETIC-ADDRESS' };
+    for (const token of [undefined, tokens.b, tokens.expired, tokens.store]) {
+      expect((await gql(query, token)).data.getMember).toEqual(privateContact);
+    }
+    expect((await gql(query, tokens.a)).data.getMember).toEqual(ownContact);
+    const adminQuery = '{ getAllMembersByAdmin(input:{page:1,limit:10,search:{}}) { list { memberPhone memberAddress } } }';
+    expect((await gql(adminQuery, tokens.a)).errors[0].extensions.code).toBe('FORBIDDEN');
+    expect(members.getAllMembersByAdmin).not.toHaveBeenCalled();
+    expect((await gql(adminQuery, tokens.admin)).data.getAllMembersByAdmin.list).toEqual([ownContact, ownContact]);
   });
 
   async function open(path: string, origin?: string) {
