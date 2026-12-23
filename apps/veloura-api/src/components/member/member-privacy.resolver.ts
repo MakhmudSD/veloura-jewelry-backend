@@ -3,10 +3,11 @@ import { Member } from '../../libs/dto/member/member';
 import { MemberType, MemberStatus } from '../../libs/enums/member.enum';
 
 function mayReadContact(member: Member, viewer?: Member | null): boolean {
-  return (member.memberType === MemberType.STORE && member.memberStatus === MemberStatus.ACTIVE) // existing advertised business contact information
-    || Boolean(viewer?._id && (
-      viewer.memberType === MemberType.ADMIN || String(viewer._id) === String(member._id)
-    ));
+  // A STORE role or ACTIVE status does not verify business contact ownership
+  // or consent for publication. Keep all contact details private by default.
+  return Boolean(member._id && viewer?._id && viewer.memberStatus === MemberStatus.ACTIVE && (
+    viewer.memberType === MemberType.ADMIN || String(viewer._id) === String(member._id)
+  ));
 }
 
 // Resolve at the Member type boundary, including nested author/store/follow

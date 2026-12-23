@@ -1,6 +1,8 @@
 import { Global, INestApplication, Module } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { ModulesContainer } from '@nestjs/core';
+import { GraphQLSchemaHost } from '@nestjs/graphql';
+import { GraphQLObjectType } from 'graphql';
 import { getConnectionToken } from '@nestjs/mongoose';
 import { WsAdapter } from '@nestjs/platform-ws';
 import { Test } from '@nestjs/testing';
@@ -57,6 +59,13 @@ describe('production API module graph (offline)', () => {
       await request(app.getHttpServer()).get('/').expect(200).expect('Welcome to Veloura API Server!');
       const result = await request(app.getHttpServer()).post('/graphql').send({ query: '{ sayHello }' }).expect(200);
       expect(result.body.data).toEqual({ sayHello: 'GraphQl API Server' });
+      // No alternative reachable MemberOutput type may bypass the centralized
+      // field resolver; keep the current public GraphQL field contracts intact.
+      const schema = app.get(GraphQLSchemaHost).schema;
+      const member = schema.getType('Member') as GraphQLObjectType;
+      expect(String(member.getFields().memberPhone.type)).toBe('String!');
+      expect(String(member.getFields().memberAddress.type)).toBe('String');
+      expect(schema.getType('MemberOutput')).toBeUndefined();
     } finally {
       await app?.close();
       network.mockRestore();
