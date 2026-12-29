@@ -1,4 +1,4 @@
-import { authorizedVisit, hourBucket, MinuteBudget, signature, validVisit } from './visitor-policy';
+import { authorizedVisit, dayBucket, MinuteBudget, signature, validVisit } from './visitor-policy';
 const now = Date.parse('2026-12-29T08:00:00Z');
 const secret = 'synthetic-separate-test-secret-only-000000000';
 const event = { route:'catalog', referral:'github.com', country:'US', network:'192.0.2.0/24', timestamp:now };
@@ -20,6 +20,6 @@ describe('Visitor activity boundary', () => {
   it('caps attempts and expires buckets',()=>{
     const cap=new MinuteBudget(); for(let i=0;i<20;i++) expect(cap.accept(now)).toBe(true);
     expect(cap.accept(now)).toBe(false); expect(cap.accept(now+60000)).toBe(true);
-    expect(hourBucket(now+123).expiresAt.getTime()-now).toBe(7*86400000);
+    expect(dayBucket(now+123).expiresAt.getTime()).toBe(Math.floor(now/86400000)*86400000+7*86400000);
   });
 });

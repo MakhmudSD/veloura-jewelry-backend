@@ -3,7 +3,9 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 export const ROUTES = ['home', 'catalog', 'product', 'stores', 'store', 'community', 'article'] as const;
 export const REFERRALS = ['direct-or-hidden', 'internal', 'github.com', 'linkedin.com', 'google.com', 'bing.com', 'mail.google.com', 'other-external'] as const;
 export const RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
+export const PER_MINUTE = 20;
 export const PER_HOUR = 100;
+export const PER_DAY = 500;
 export type Visit = { route: string; referral: string; country: string | null; network: string | null; timestamp: number };
 export function validSecret(value: unknown): value is string { return typeof value === 'string' && value.length >= 32; }
 export function validVisit(value: unknown, now: number): value is Visit {
@@ -31,10 +33,13 @@ export class MinuteBudget {
   accept(now: number) {
     const minute = Math.floor(now / 60_000);
     if (minute !== this.minute) { this.minute = minute; this.count = 0; }
-    return ++this.count <= 20;
+    return ++this.count <= PER_MINUTE;
   }
 }
-export function hourBucket(now: number) {
-  const hour = Math.floor(now / 3_600_000) * 3_600_000;
-  return { id: new Date(hour).toISOString(), expiresAt: new Date(hour + RETENTION_MS) };
+export function dayBucket(now: number) {
+  const day = Math.floor(now / 86_400_000) * 86_400_000;
+  const minute = Math.floor((now - day) / 60_000);
+  const hour = Math.floor(minute / 60);
+  return { id: new Date(day).toISOString(), expiresAt: new Date(day + RETENTION_MS),
+    minutePath: 'minutes.m' + minute, hourPath: 'hours.h' + hour };
 }

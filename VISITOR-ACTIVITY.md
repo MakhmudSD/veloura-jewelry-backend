@@ -10,8 +10,8 @@ checkout, query or full IP. Events are observations, not unique people.
 
 GET /visitor-activity/admin uses the existing current-account verifying
 RolesGuard with ADMIN role and no-store response. The latest 100 retained
-observations are returned, not a full traffic ledger. Every UTC hour has at
-most 100 accepted appends via an atomic Mongo predicate with replay deduplication, expiring through a TTL index by
+observations are returned, not a full traffic ledger. Each UTC day has at most 500 accepted appends; atomic Mongo predicates also
+cap 20/minute and 100/hour across instances with replay deduplication, expiring through a TTL index by
 seven days. No new paid services. Server rejects attempts exceeding 20 per
 minute per instance; public relay requests can still be automated and the
 frontend also rate limits. No auto-polling or provider/model calls.
@@ -27,8 +27,8 @@ existing guarded disposable replica set). See visitor-policy.spec.ts and
 visitor-http.spec.ts for payload, quota and actual HTTP authorization tests.
 
 Opt-in Mongo integration: only a newly created disposable loopback database
-`mongodb://127.0.0.1:38174/veloura_visitor_isolated_20261229` is accepted.
+`mongodb://127.0.0.1:38174/veloura_visitor_isolated_v2_20261229` is accepted.
 Set VISITOR_TEST_MONGO to this exact URI and run Jest with
 `--runTestsByPath apps/veloura-api/src/components/visitor-activity/visitor-mongo-integration.spec.ts`.
-Verifies replay against the signed hour, over-cap concurrency, TTL index,
+Verifies replay against the signed day, minute/hour/day concurrent caps, TTL index,
 and no replay digest returned in admin. Never reuse a real database.

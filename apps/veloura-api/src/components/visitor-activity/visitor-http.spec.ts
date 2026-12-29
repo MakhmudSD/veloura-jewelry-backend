@@ -6,7 +6,7 @@ import { visitorRecordGate } from './visitor-record-gate';
 import { AuthService } from '../auth/auth.service';
 import { MemberType } from '../../libs/enums/member.enum';
 import { VisitorActivity, VisitorActivityController } from './visitor-activity.module';
-import { signature, PER_HOUR } from './visitor-policy';
+import { signature, PER_DAY, PER_HOUR, PER_MINUTE } from './visitor-policy';
 const key='synthetic-visitor-test-secret-010101010101';
 const updateOne=jest.fn().mockResolvedValue({modifiedCount:1});
 const aggregate=jest.fn().mockResolvedValue([]);
@@ -24,7 +24,7 @@ describe('Visitor activity HTTP boundary',()=>{
     const module=await Test.createTestingModule({
       controllers:[VisitorActivityController],
       providers:[VisitorActivity,{provide:AuthService,useValue:{verifyToken}},
-        {provide:getModelToken('PortfolioVisitHour'),useValue:{updateOne,aggregate}}],
+        {provide:getModelToken('PortfolioVisitDay'),useValue:{updateOne,aggregate}}],
     }).compile();
     app=module.createNestApplication();
     app.use('/visitor-activity/record',visitorRecordGate);
@@ -51,7 +51,9 @@ describe('Visitor activity HTTP boundary',()=>{
     expect(updateOne).not.toHaveBeenCalled();
     await request(app.getHttpServer()).post('/visitor-activity/record').set('x-visitor-signature',signature(v,key)).send(v).expect(204);
     const [filter,op]=updateOne.mock.calls[0];
-    expect(filter['events.'+(PER_HOUR-1)]).toEqual({$exists:false});
+    expect(filter['events.'+(PER_DAY-1)]).toEqual({$exists:false});
+    expect(filter.$and[0].$or[1]).toEqual({[Object.keys(op.$inc)[0]]:{$lt:PER_MINUTE}});
+    expect(filter.$and[1].$or[1]).toEqual({[Object.keys(op.$inc)[1]]:{$lt:PER_HOUR}});
     expect(filter['events.replayDigest']).toEqual({$ne:op.$push.events.replayDigest});
     expect(op.$push.events).toEqual({at:expect.any(Date),route:'home',referral:'direct-or-hidden',country:null,network:null,replayDigest:expect.stringMatching(/^[0-9a-f]{64}$/)});
     expect(op.$push.events.replayDigest).not.toBe(signature(v,key));
