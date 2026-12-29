@@ -7,6 +7,7 @@ import { ValidationPipe } from '@nestjs/common';
 import { LoggingInterceptor } from './libs/interceptor/Logging.interceptor';
 import { WsAdapter } from '@nestjs/platform-ws';
 import { createOriginPolicy, graphqlRequestGate } from './libs/api-origin-policy';
+import { visitorRecordGate } from './components/visitor-activity/visitor-record-gate';
 
 async function bootstrap() {
 	const app = await NestFactory.create(AppModule);
@@ -23,6 +24,7 @@ async function bootstrap() {
 	});
 	const allowsOrigin = createOriginPolicy(process.env);
 	app.use('/graphql', graphqlRequestGate(allowsOrigin));
+	app.use('/visitor-activity/record', visitorRecordGate);
 	app.enableCors({
 		origin: (origin, callback) => callback(null, allowsOrigin(origin)),
 		credentials: false,
