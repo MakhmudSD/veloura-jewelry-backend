@@ -2,23 +2,37 @@
 import { createConnection, Connection, Model } from 'mongoose';
 import { VisitorActivity, VisitorDaySchema } from './visitor-activity.module';
 import { signature } from './visitor-policy';
-const uri='mongodb://127.0.0.1:38174/veloura_visitor_isolated_v2_20261229';
+const allowedUris = [
+  'mongodb://127.0.0.1:38174/veloura_visitor_isolated_v2_20261230',
+  'mongodb://127.0.0.1:27017/veloura_visitor_ci?replicaSet=rs0&directConnection=true',
+];
+const uri=process.env.VISITOR_TEST_MONGO;
 const suite=process.env.VISITOR_TEST_MONGO===undefined ? describe.skip : describe;
 suite('Visitor storage actual Mongo concurrency/TTL index',()=>{
   let connection:Connection, model:Model<any>;
   const original=process.env.VISITOR_ACTIVITY_SECRET;
+  const originalEnabled=process.env.VISITOR_ACTIVITY_ENABLED;
   const secret='synthetic-local-visitor-test-secret-12345';
   beforeAll(async()=>{
-    if(process.env.VISITOR_TEST_MONGO!==uri)throw Error('Only explicit isolated loopback URI is permitted');
+    if(!uri||!allowedUris.includes(uri))throw Error('Only explicit isolated loopback URI is permitted');
     process.env.VISITOR_ACTIVITY_SECRET=secret;
+    process.env.VISITOR_ACTIVITY_ENABLED='false';
     connection=await createConnection(uri,{serverSelectionTimeoutMS:2000}).asPromise();
     model=connection.model('PortfolioVisitDay',VisitorDaySchema);
     await model.init();
     // This named isolated fixture must not contain any previous records.
-    if(await model.countDocuments()!==0)throw Error('Expected empty synthetic database');
+    expect((await connection.db!.listCollections().toArray()).length).toBe(0);
+    const inactive=new VisitorActivity(model);
+    const timestamp=Date.now();
+    const v={route:'home',referral:'github.com',country:null,network:null,timestamp};
+    await expect(inactive.record(v,signature(v,secret),timestamp)).rejects.toThrow('Unavailable');
+    expect(await inactive.latest()).toEqual({enabled:false,events:[]});
+    expect((await connection.db!.listCollections().toArray()).length).toBe(0);
+    process.env.VISITOR_ACTIVITY_ENABLED='true';
   });
   afterAll(async()=>{
     if(connection)await connection.close();
+    if(originalEnabled===undefined)delete process.env.VISITOR_ACTIVITY_ENABLED;else process.env.VISITOR_ACTIVITY_ENABLED=originalEnabled;
     if(original===undefined)delete process.env.VISITOR_ACTIVITY_SECRET;else process.env.VISITOR_ACTIVITY_SECRET=original;
   });
   it('durable minute/hour/day caps and replay across UTC day, excludes digest from admin',async()=>{

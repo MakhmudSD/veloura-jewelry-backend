@@ -6,10 +6,11 @@ import { visitorRecordGate } from './visitor-record-gate';
 import { AuthService } from '../auth/auth.service';
 import { MemberType } from '../../libs/enums/member.enum';
 import { VisitorActivity, VisitorActivityController } from './visitor-activity.module';
-import { signature, PER_DAY, PER_HOUR, PER_MINUTE } from './visitor-policy';
+import { signature, probeSignature, PER_DAY, PER_HOUR, PER_MINUTE } from './visitor-policy';
 const key='synthetic-visitor-test-secret-010101010101';
 const updateOne=jest.fn().mockResolvedValue({modifiedCount:1});
 const aggregate=jest.fn().mockResolvedValue([]);
+const createIndex=jest.fn().mockResolvedValue('expiresAt_1');
 const verifyToken=jest.fn(async (token:string)=>{
   if (token==='admin') return {memberType:MemberType.ADMIN};
   if (token==='user') return {memberType:MemberType.USER};
@@ -19,18 +20,20 @@ const verifyToken=jest.fn(async (token:string)=>{
 describe('Visitor activity HTTP boundary',()=>{
   let app:INestApplication;
   const original=process.env.VISITOR_ACTIVITY_SECRET;
+  const originalEnabled=process.env.VISITOR_ACTIVITY_ENABLED;
   beforeAll(async()=>{
     process.env.VISITOR_ACTIVITY_SECRET=key;
+    process.env.VISITOR_ACTIVITY_ENABLED='true';
     const module=await Test.createTestingModule({
       controllers:[VisitorActivityController],
       providers:[VisitorActivity,{provide:AuthService,useValue:{verifyToken}},
-        {provide:getModelToken('PortfolioVisitDay'),useValue:{updateOne,aggregate}}],
+        {provide:getModelToken('PortfolioVisitDay'),useValue:{updateOne,aggregate,collection:{createIndex}}}],
     }).compile();
     app=module.createNestApplication();
     app.use('/visitor-activity/record',visitorRecordGate);
     await app.init();
   });
-  afterAll(async()=>{await app?.close(); if(original===undefined) delete process.env.VISITOR_ACTIVITY_SECRET; else process.env.VISITOR_ACTIVITY_SECRET=original;});
+  afterAll(async()=>{await app?.close(); if(originalEnabled===undefined)delete process.env.VISITOR_ACTIVITY_ENABLED;else process.env.VISITOR_ACTIVITY_ENABLED=originalEnabled; if(original===undefined) delete process.env.VISITOR_ACTIVITY_SECRET; else process.env.VISITOR_ACTIVITY_SECRET=original;});
   it('requires verified current admin and never queries for unauthorized requests',async()=>{
     for(const [token,status] of [['',401],['wrong',401],['user',403],['store',403]] as const){
       const req=request(app.getHttpServer()).get('/visitor-activity/admin');
@@ -40,6 +43,20 @@ describe('Visitor activity HTTP boundary',()=>{
     expect(aggregate).not.toHaveBeenCalled();
     await request(app.getHttpServer()).get('/visitor-activity/admin').set('Authorization','Bearer admin').expect(200).expect('Cache-Control','no-store');
     expect(aggregate).toHaveBeenCalledTimes(1);
+  });
+  it('disabled collection never creates indexes, reads or records; admin relay probe is guarded and write-free',async()=>{
+    process.env.VISITOR_ACTIVITY_ENABLED='false';
+    aggregate.mockClear(); updateOne.mockClear(); createIndex.mockClear();
+    try {
+      const v={route:'home',referral:'direct-or-hidden',country:null,network:null,timestamp:Date.now()};
+      const t=String(Date.now()), signatureOfProbe=probeSignature(t,key);
+      await request(app.getHttpServer()).post('/visitor-activity/record').set('x-visitor-signature',signature(v,key)).send(v).expect(404);
+      await request(app.getHttpServer()).get('/visitor-activity/admin').set('Authorization','Bearer admin').expect(200,{enabled:false,events:[]});
+      await request(app.getHttpServer()).get('/visitor-activity/admin/relay').set('Authorization','Bearer user').set('x-visitor-probe-time',t).set('x-visitor-signature',signatureOfProbe).expect(403);
+      await request(app.getHttpServer()).get('/visitor-activity/admin/relay').set('Authorization','Bearer admin').set('x-visitor-probe-time',t).set('x-visitor-signature',probeSignature(t,'synthetic-other-key-123456789012345')).expect(422);
+      await request(app.getHttpServer()).get('/visitor-activity/admin/relay').set('Authorization','Bearer admin').set('x-visitor-probe-time',t).set('x-visitor-signature',signatureOfProbe).expect(204);
+      expect(createIndex).not.toHaveBeenCalled(); expect(aggregate).not.toHaveBeenCalled(); expect(updateOne).not.toHaveBeenCalled();
+    } finally { process.env.VISITOR_ACTIVITY_ENABLED='true'; }
   });
   it('never accepts unsigned, oversize, tampered or extra field writes',async()=>{
     const v={route:'home',referral:'direct-or-hidden',country:null,network:null,timestamp:Date.now()};
@@ -57,5 +74,7 @@ describe('Visitor activity HTTP boundary',()=>{
     expect(filter['events.replayDigest']).toEqual({$ne:op.$push.events.replayDigest});
     expect(op.$push.events).toEqual({at:expect.any(Date),route:'home',referral:'direct-or-hidden',country:null,network:null,replayDigest:expect.stringMatching(/^[0-9a-f]{64}$/)});
     expect(op.$push.events.replayDigest).not.toBe(signature(v,key));
+    expect(op.$push.events.at.getTime()%60_000).toBe(0);
+    expect(createIndex).toHaveBeenCalledTimes(1);
   });
 });

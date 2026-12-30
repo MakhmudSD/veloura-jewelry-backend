@@ -14,7 +14,8 @@ export function validVisit(value: unknown, now: number): value is Visit {
   if (Object.keys(v).sort().join(',') !== 'country,network,referral,route,timestamp') return false;
   const ipv4 = typeof v.network === 'string' && /^\d{1,3}\.\d{1,3}\.\d{1,3}\.0\/24$/.test(v.network)
     && v.network.split('.').slice(0,3).every(s => Number(s) <= 255 && String(Number(s)) === s);
-  const ipv6 = typeof v.network === 'string' && /^[0-9a-f]{1,4}:[0-9a-f]{1,4}:[0-9a-f]{1,4}::\/48$/.test(v.network);
+  const ipv6 = typeof v.network === 'string' && /^[23][0-9a-f]{3}:[0-9a-f]{1,4}:[0-9a-f]{1,4}::\/48$/.test(v.network)
+    && !v.network.startsWith('2002:'); // 6to4 embeds the complete IPv4 address
   return ROUTES.includes(v.route as never) && REFERRALS.includes(v.referral as never)
     && (v.country === null || (typeof v.country === 'string' && /^[A-Z]{2}$/.test(v.country)))
     && (v.network === null || ipv4 || ipv6)
@@ -26,6 +27,14 @@ export function signature(visit: Visit, secret: string): string {
 export function authorizedVisit(value: unknown, rawSignature: unknown, secret: unknown, now: number): value is Visit {
   if (!validSecret(secret) || !validVisit(value, now) || typeof rawSignature !== 'string' || !/^[0-9a-f]{64}$/.test(rawSignature)) return false;
   return timingSafeEqual(Buffer.from(rawSignature,'hex'), Buffer.from(signature(value,secret),'hex'));
+}
+export function probeSignature(time: string, secret: string): string {
+  return createHmac('sha256',secret).update('veloura-visitor-relay-v1:'+time).digest('hex');
+}
+export function authorizedProbe(time: unknown, sig: unknown, key: string, now: number) {
+  return typeof time === 'string' && /^\d{13}$/.test(time) && Math.abs(now-Number(time)) <= 30_000
+    && typeof sig === 'string' && /^[0-9a-f]{64}$/.test(sig)
+    && timingSafeEqual(Buffer.from(sig,'hex'),Buffer.from(probeSignature(time,key),'hex'));
 }
 export class MinuteBudget {
   private minute = -1;

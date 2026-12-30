@@ -42,6 +42,10 @@ jobs:
         run: npm test -- --runInBand mongo-order-integration.spec.ts
         env:
           VELOURA_TEST_MONGO: mongodb://127.0.0.1:27017/veloura_inventory_ci?replicaSet=rs0&directConnection=true
+      - name: Verify real isolated visitor storage and OFF no-write gate
+        run: npm test -- --runInBand --runTestsByPath apps/veloura-api/src/components/visitor-activity/visitor-mongo-integration.spec.ts
+        env:
+          VISITOR_TEST_MONGO: mongodb://127.0.0.1:27017/veloura_visitor_ci?replicaSet=rs0&directConnection=true
       - name: Remove isolated test database container
         if: always()
         run: docker rm -f veloura-inventory-ci >/dev/null 2>&1 || true

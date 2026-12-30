@@ -15,7 +15,7 @@ describe('Visitor activity boundary', () => {
     {...event, route:'checkout'}, {...event, route:'/product?id=private'},
     {...event, referral:'https://github.com/private?secret=123'}, {...event, ip:'192.0.2.12'},
     {...event, network:'192.0.2.12'}, {...event, network:'192.0.2.12/24'},
-    {...event, network:'999.0.2.0/24'}, {...event, country:'US-NY'},
+    {...event, network:'999.0.2.0/24'}, {...event, network:'2002:c000:201::/48'}, {...event, country:'US-NY'},
   ])('rejects unapproved/private payload: %p', value => { expect(validVisit(value,now)).toBe(false); });
   it('caps attempts and expires buckets',()=>{
     const cap=new MinuteBudget(); for(let i=0;i<20;i++) expect(cap.accept(now)).toBe(true);
