@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { VisitorActivityModule } from './visitor-activity/visitor-activity.module';
 import { MemberModule } from './member/member.module';
 import { ProductModule } from './product/product.module';
 import { AuthModule } from './auth/auth.module';
@@ -26,6 +27,7 @@ import { ContactModule } from './contact/contact.module';
 		NoticeModule,
 		OrderModule,
 		ContactModule,
-		FaqModule
+		FaqModule,
+		VisitorActivityModule
 	]})
 export class ComponentsModule {}
